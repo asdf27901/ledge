@@ -1,0 +1,459 @@
+import { Theme } from "theme.slint";
+
+export component ChevronDownIcon inherits Path {
+    in property <color> icon-color: Theme.muted;
+    width: 11px;
+    height: 11px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: icon-color;
+    stroke-width: 1.7px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 2.5 4.2 L 6 7.8 L 9.5 4.2";
+}
+
+export component ChevronUpIcon inherits Path {
+    in property <color> icon-color: Theme.text;
+    width: 11px;
+    height: 11px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: icon-color;
+    stroke-width: 1.7px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 2.5 7.8 L 6 4.2 L 9.5 7.8";
+}
+
+export component ChevronRightIcon inherits Path {
+    in property <color> icon-color: Theme.dim;
+    width: 10px;
+    height: 10px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: icon-color;
+    stroke-width: 1.7px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 4.2 2.5 L 7.8 6 L 4.2 9.5";
+}
+
+export component GearIcon inherits Path {
+    in property <color> icon-color: Theme.text;
+    width: 13px;
+    height: 13px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: icon-color;
+    stroke-width: 1.5px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 8 5.3 A 2.7 2.7 0 1 0 8 10.7 A 2.7 2.7 0 1 0 8 5.3 M 8 1.6 L 8 3.2 M 8 12.8 L 8 14.4 M 1.6 8 L 3.2 8 M 12.8 8 L 14.4 8 M 3.5 3.5 L 4.7 4.7 M 11.3 11.3 L 12.5 12.5 M 12.5 3.5 L 11.3 4.7 M 4.7 11.3 L 3.5 12.5";
+}
+
+export component ArrowLeftIcon inherits Path {
+    in property <color> icon-color: Theme.text;
+    width: 13px;
+    height: 13px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: icon-color;
+    stroke-width: 1.7px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 12.5 8 L 3.8 8 M 7.5 4.2 L 3.6 8 L 7.5 11.8";
+}
+
+export component BracesIcon inherits Path {
+    in property <color> icon-color: Theme.sky;
+    width: 20px;
+    height: 20px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: icon-color;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 8 4 C 6.2 4 6 5.2 6 6.8 L 6 9.5 C 6 10.8 5 11.6 4 12 C 5 12.4 6 13.2 6 14.5 L 6 17.2 C 6 18.8 6.2 20 8 20 M 16 4 C 17.8 4 18 5.2 18 6.8 L 18 9.5 C 18 10.8 19 11.6 20 12 C 19 12.4 18 13.2 18 14.5 L 18 17.2 C 18 18.8 17.8 20 16 20";
+}
+
+export component ClockIcon inherits Path {
+    in property <color> icon-color: Theme.emerald;
+    width: 20px;
+    height: 20px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: icon-color;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 12 3.5 A 8.5 8.5 0 1 0 12 20.5 A 8.5 8.5 0 1 0 12 3.5 M 12 7.5 L 12 12 L 15.5 14";
+}
+
+export component TerminalIcon inherits Path {
+    in property <color> icon-color: Theme.amber;
+    width: 20px;
+    height: 20px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: icon-color;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+    commands: "M 4.5 7 L 9.5 12 L 4.5 17 M 12 17 L 19.5 17";
+}
+
+export component ActionBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> compact: false;
+    in property <length> font-size: compact ? 11px : 12px;
+    callback clicked();
+
+    height: compact ? 24px : 28px;
+    border-radius: compact ? 6px : 7px;
+    border-width: 1px;
+    border-color: danger ? Theme.danger-border : (active ? transparent : Theme.border);
+    background: danger ? Theme.danger-bg
+              : active ? Theme.btn
+              : (ta.has-hover ? Theme.hover : Theme.panel);
+
+    HorizontalLayout {
+        padding-left: compact ? 8px : 11px;
+        padding-right: compact ? 8px : 11px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: danger ? Theme.danger-fg : (active ? Theme.btn-fg : Theme.text);
+            font-size: root.font-size;
+            font-weight: active || danger ? 600 : 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconActionBtn inherits Rectangle {
+    in property <string> label;
+    in property <string> icon: ""; // "gear" | "up" | "bolt" | "folder" | "back"
+    in property <bool> compact: false;
+    callback clicked();
+
+    height: compact ? 24px : 28px;
+    border-radius: compact ? 6px : 7px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: ta.has-hover ? Theme.hover : Theme.panel;
+
+    HorizontalLayout {
+        padding-left: compact ? 8px : 10px;
+        padding-right: compact ? 8px : 10px;
+        spacing: 5px;
+        alignment: center;
+
+        if root.icon == "back" : ArrowLeftIcon {
+            icon-color: Theme.muted;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.icon == "gear" : GearIcon {
+            icon-color: Theme.text;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.icon == "bolt" : Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            y: (parent.height - self.height) / 2;
+            background: Theme.emerald;
+        }
+        if root.icon == "folder" : Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 2px;
+            y: (parent.height - self.height) / 2;
+            background: Theme.sky;
+        }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: compact ? 11px : 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        if root.icon == "up" : ChevronUpIcon {
+            icon-color: Theme.text;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SwitchBtn inherits Rectangle {
+    in property <bool> on: false;
+    callback clicked();
+
+    width: 58px;
+    height: 26px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: on ? transparent : Theme.border;
+    background: on ? Theme.btn : (ta.has-hover ? Theme.hover : Theme.panel);
+
+    Text {
+        text: on ? "已开启" : "已关闭";
+        color: on ? Theme.btn-fg : Theme.muted;
+        font-size: 11px;
+        font-weight: on ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TabBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: active ? Theme.line : transparent;
+    background: active ? Theme.panel : (ta.has-hover ? Theme.hover : transparent);
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: active ? Theme.text : Theme.muted;
+            font-size: 13px;
+            font-weight: active ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NavMenuBtn inherits Rectangle {
+    in property <string> label;
+    in property <string> desc;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 48px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: active ? Theme.border : transparent;
+    background: active ? Theme.panel-solid : (ta.has-hover ? Theme.hover : transparent);
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: active ? Theme.text : Theme.muted;
+            font-size: 13px;
+            font-weight: active ? 600 : 500;
+            overflow: elide;
+        }
+        Text {
+            text: root.desc;
+            color: Theme.dim;
+            font-size: 10.5px;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component WidgetToggleCard inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> on: false;
+    callback clicked();
+
+    min-width: 0px;
+    preferred-width: 0px;
+    height: 48px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: on ? transparent : Theme.border;
+    background: on ? Theme.btn : (ta.has-hover ? Theme.hover : Theme.panel-solid);
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: space-between;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.label;
+                color: on ? Theme.btn-fg : Theme.text;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.hint;
+                color: on ? Theme.btn-fg : Theme.dim;
+                opacity: on ? 0.72 : 1.0;
+                font-size: 10.5px;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: on ? "开启" : "关闭";
+            color: on ? Theme.btn-fg : Theme.muted;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MatteDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+export component PillBadge inherits Rectangle {
+    in property <string> label;
+    in property <color> dot-color: Theme.sky;
+    in property <bool> show-dot: true;
+    in property <bool> emphasize: false;
+    in property <length> max-label-w: 130px;
+    callback clicked();
+    callback right-clicked();
+    out property <bool> hovered: ta.has-hover;
+
+    height: 22px;
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.hover : transparent;
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 5px;
+        alignment: center;
+        if root.show-dot : Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            y: (parent.height - self.height) / 2;
+            background: root.dot-color;
+        }
+        Text {
+            text: root.label;
+            color: (ta.has-hover || root.emphasize) ? Theme.text : Theme.muted;
+            font-size: 11.5px;
+            font-weight: root.emphasize ? 600 : 400;
+            max-width: root.max-label-w;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+        clicked => { root.clicked(); }
+    }
+}
+
+export component HostBadge inherits Rectangle {
+    in property <string> host;
+    in property <int> tone: 0;
+    in property <bool> inverted: false;
+
+    height: 19px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: inverted
+        ? transparent
+        : (tone == 0 ? (Theme.is-dark ? #0ea5e955 : #0ea5e940)
+         : tone == 1 ? (Theme.is-dark ? #10b98155 : #10b98140)
+         : tone == 2 ? (Theme.is-dark ? #f59e0b55 : #f59e0b40)
+         : tone == 3 ? (Theme.is-dark ? #8b5cf655 : #8b5cf640)
+         : (Theme.is-dark ? #f43f5e55 : #f43f5e40));
+    background: inverted
+        ? (Theme.is-dark ? #00000024 : #ffffff29)
+        : (tone == 0 ? (Theme.is-dark ? #0ea5e926 : #0ea5e916)
+         : tone == 1 ? (Theme.is-dark ? #10b98126 : #10b98116)
+         : tone == 2 ? (Theme.is-dark ? #f59e0b28 : #f59e0b18)
+         : tone == 3 ? (Theme.is-dark ? #8b5cf628 : #8b5cf616)
+         : (Theme.is-dark ? #f43f5e28 : #f43f5e16));
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        alignment: center;
+        Text {
+            text: root.host;
+            color: inverted
+                ? Theme.btn-fg
+                : (tone == 0 ? (Theme.is-dark ? #7dd3fc : #0369a1)
+                 : tone == 1 ? (Theme.is-dark ? #6ee7b7 : #047857)
+                 : tone == 2 ? (Theme.is-dark ? #fcd34d : #b45309)
+                 : tone == 3 ? (Theme.is-dark ? #c4b5fd : #6d28d9)
+                 : (Theme.is-dark ? #fda4af : #be123c));
+            font-family: "Consolas";
+            font-size: 10.5px;
+            font-weight: 600;
+            max-width: 150px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+}

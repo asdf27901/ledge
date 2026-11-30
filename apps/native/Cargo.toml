@@ -1,0 +1,43 @@
+[package]
+name = "ledge-native"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ledge-native"
+path = "src/main.rs"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+directories.workspace = true
+global-hotkey = "0.8"
+image.workspace = true
+ledge-core = { path = "../../crates/ledge-core" }
+ledge-storage = { path = "../../crates/ledge-storage" }
+ledge-win32 = { path = "../../crates/ledge-win32" }
+raw-window-handle = "0.6"
+rfd = "0.17"
+serde_json.workspace = true
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg-wgpu",
+    "renderer-femtovg",
+    "renderer-software",
+    "unstable-wgpu-30",
+    "unstable-winit-030",
+    "raw-window-handle-06",
+    "image-default-formats",
+] }
+tiny-skia = "0.12"
+tracing-subscriber.workspace = true
+tray-icon = "0.25"
+uuid.workspace = true

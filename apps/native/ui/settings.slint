@@ -1,0 +1,1785 @@
+import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
+import { Theme, RosterRow } from "theme.slint";
+import { ActionBtn, SwitchBtn, NavMenuBtn, WidgetToggleCard, MatteDivider } from "widgets.slint";
+
+export component SettingsWindow inherits Window {
+    title: "Ledge · 偏好设置";
+    icon: @image-url("../icons/icon_256.png");
+    preferred-width: 1040px;
+    preferred-height: 740px;
+    min-width: 860px;
+    min-height: 600px;
+    background: Theme.win-bg;
+    default-font-family: "Microsoft YaHei UI";
+
+    in-out property <int> section: 0; // 0=appearance, 1=showcase, 2=widgets, 3=notify, 4=system
+    in-out property <string> toast-msg: "";
+
+    // Appearance & FX
+    in property <string> theme-mode: "system"; // light | dark | system
+    in property <string> aura-palette: "tri";  // tri | roxy | sylphy | eris | silver
+    in property <bool> fx-run-anim: true;
+    in property <bool> fx-rim-glow: true;
+    in property <bool> fx-particles: true;
+    in property <bool> fx-magic-circle: true;
+    in property <bool> fx-audio-wave: false;
+    in property <bool> any-fx-on: true;
+
+    // Showcase & Characters
+    in property <image> preview-stage-img;
+    in property <length> preview-stage-w: 0px;
+    in property <length> preview-stage-h: 0px;
+    in property <bool> show-builtin-chars: true;
+    in property <[RosterRow]> builtin-roster;
+    in property <[RosterRow]> custom-roster;
+    in property <bool> has-custom-media: false;
+    in property <string> showcase-mode: "random"; // random | run | idle
+    in property <string> run-mode: "treadmill";   // treadmill | patrol
+    in-out property <int> run-speed: 4;
+    in property <string> runway-width-mode: "auto"; // auto | custom
+    in-out property <int> runway-custom-width: 260;
+    in property <int> character-scale: 31;
+    in property <bool> sticky-guardian: true;
+    in property <string> sticky-guardian-char: "auto";
+    in property <int> sticky-guardian-pose: 0;
+    in property <string> guardian-name-sylphy: "白发精灵法师";
+    in property <string> guardian-name-roxy: "水系魔法师";
+    in property <string> guardian-name-rudeus: "冒险者法师";
+    in property <string> guardian-name-eris: "绯红剑士";
+    in-out property <string> preview-target: "sylphy";
+    in-out property <string> preview-action-target: "";
+    in-out property <string> preview-action-id: "auto";
+    in property <string> preview-action-label: "自动巡演";
+    in property <image> preview-combo-flame-img;
+    in property <int> preview-combo-flame-tier: 0;
+    in property <string> preview-combo-text: "";
+
+    // Top Pill Micro-Widgets
+    in property <bool> w-clock: true;
+    in property <bool> w-date: false;
+    in property <bool> w-seconds: false;
+    in property <bool> w-cpu: false;
+    in property <bool> w-ram: false;
+    in property <bool> w-net: false;
+    in property <bool> w-captures: true;
+    in property <bool> w-files: true;
+    in property <bool> w-latest-clip: false;
+    in property <bool> w-note-line: false;
+    in-out property <string> w-custom-note: "";
+
+    // Notifications
+    in property <bool> n-json-capture: true;
+    in property <bool> n-clip-capture: true;
+    in property <bool> n-stash-drop: true;
+    in property <int> n-json-min-kb: 0;
+    in-out property <int> n-duration-secs: 8;
+    in property <bool> typing-rhythm-enabled: true;
+    in property <bool> typing-combo-bubble: true;
+    in property <string> typing-stats-text: "";
+    in property <bool> hydrate-reminder-enabled: true;
+    in-out property <int> hydrate-interval-mins: 45;
+    in property <int> hydrate-idle-reset-mins: 3;
+    in property <string> hydrate-status-text: "";
+
+    // System & Proxy
+    in property <string> hotkey-display: "Alt + Space";
+    in property <bool> hotkey-has-value: true;
+    in-out property <bool> recording-hotkey: false;
+    in property <bool> queue-mode: true;
+    in property <string> queue-copy-hotkey-display: "Alt + C";
+    in property <bool> queue-copy-hotkey-has-value: true;
+    in-out property <bool> recording-queue-copy-hotkey: false;
+    in property <string> queue-hotkey-display: "Alt + V";
+    in property <bool> queue-hotkey-has-value: true;
+    in-out property <bool> recording-queue-hotkey: false;
+    in property <int> queue-count: 0;
+    in property <bool> launch-at-startup: false;
+    in property <bool> hide-on-fullscreen: true;
+    in property <bool> hover-expand: true;
+    in property <bool> auto-collapse: true;
+    in-out property <int> auto-collapse-delay-ms: 400;
+    in property <bool> single-click-paste: true;
+    in property <bool> cpu-reactive-speed: true;
+    in property <bool> capture-paused: false;
+    in-out property <int> max-history: 500;
+    in property <string> stored-clip-summary: "";
+    in property <bool> proxy-enabled: true;
+    in property <bool> proxy-running: false;
+    in property <string> proxy-addr: "127.0.0.1:27182";
+    in property <string> proxy-stats: "";
+    in property <string> proxy-last-event: "";
+
+    // Callbacks
+    callback set-theme-mode(string);
+    callback set-aura-palette(string);
+    callback toggle-fx(string);
+    callback toggle-all-fx();
+
+    callback toggle-show-builtins();
+    callback set-all-builtins(bool);
+    callback toggle-roster-item(string, bool);
+    callback commit-alias(string, string);
+    callback open-characters-dir();
+    callback rescan-packs();
+    callback open-character-docs();
+    callback pick-custom-media();
+    callback clear-custom-media();
+    callback set-showcase-mode(string);
+    callback set-run-mode(string);
+    callback set-run-speed(int);
+    callback set-runway-width-mode(string);
+    callback set-runway-custom-width(int);
+    callback set-character-scale(int);
+    callback set-sticky-guardian-char(string);
+    callback set-sticky-guardian-pose(int);
+    callback set-action-preview(string, string);
+
+    callback toggle-pill-widget(string);
+    callback set-custom-note(string);
+
+    callback toggle-notify(string);
+    callback set-notify-min-kb(int);
+    callback set-notify-duration(int);
+    callback test-notify-preview();
+    callback set-hydrate-interval(int);
+    callback set-hydrate-idle-reset(int);
+    callback test-hydrate-reminder();
+    callback reset-hydrate-timer();
+
+    callback toggle-hotkey-recording();
+    callback record-hotkey-event(string, bool, bool, bool, bool);
+    callback clear-hotkey();
+    callback toggle-queue-copy-hotkey-recording();
+    callback record-queue-copy-hotkey-event(string, bool, bool, bool, bool);
+    callback clear-queue-copy-hotkey();
+    callback toggle-queue-hotkey-recording();
+    callback record-queue-hotkey-event(string, bool, bool, bool, bool);
+    callback clear-queue-hotkey();
+    callback clear-queue();
+    callback toggle-system-flag(string);
+    callback set-auto-collapse-delay(int);
+    callback set-max-history(int);
+    callback copy-proxy-addr();
+
+    // Hotkey capture FocusScope when any hotkey recorder is active
+    hk-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(ev) => {
+            if (root.recording-hotkey) {
+                root.record-hotkey-event(
+                    ev.text,
+                    ev.modifiers.control,
+                    ev.modifiers.alt,
+                    ev.modifiers.shift,
+                    ev.modifiers.meta
+                );
+                return accept;
+            }
+            if (root.recording-queue-copy-hotkey) {
+                root.record-queue-copy-hotkey-event(
+                    ev.text,
+                    ev.modifiers.control,
+                    ev.modifiers.alt,
+                    ev.modifiers.shift,
+                    ev.modifiers.meta
+                );
+                return accept;
+            }
+            if (root.recording-queue-hotkey) {
+                root.record-queue-hotkey-event(
+                    ev.text,
+                    ev.modifiers.control,
+                    ev.modifiers.alt,
+                    ev.modifiers.shift,
+                    ev.modifiers.meta
+                );
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            padding: 0px;
+            spacing: 0px;
+
+            // Left Partitioned Sidebar (216px)
+            Rectangle {
+                width: 216px;
+                background: Theme.sidebar-bg;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        spacing: 14px;
+                        VerticalLayout {
+                            padding-left: 8px;
+                            padding-top: 2px;
+                            spacing: 2px;
+                            Text {
+                                text: "Ledge";
+                                color: Theme.text;
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "纯原生偏好设置 · 实时同步顶岛";
+                                color: Theme.dim;
+                                font-size: 11px;
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            NavMenuBtn {
+                                label: "外观与动效";
+                                desc: "主题色 · 光效与动效开关";
+                                active: root.section == 0;
+                                clicked => { root.section = 0; }
+                            }
+                            NavMenuBtn {
+                                label: "展示台与角色";
+                                desc: "角色管理 · 原著专属动作 · 跑道";
+                                active: root.section == 1;
+                                clicked => { root.section = 1; }
+                            }
+                            NavMenuBtn {
+                                label: "顶岛展示项";
+                                desc: "收起态微组件与自定义短句";
+                                active: root.section == 2;
+                                clicked => { root.section = 2; }
+                            }
+                            NavMenuBtn {
+                                label: "提醒通知";
+                                desc: "接口捕获 · 剪贴板 · 倒计时";
+                                active: root.section == 3;
+                                clicked => { root.section = 3; }
+                            }
+                            NavMenuBtn {
+                                label: "系统与代理";
+                                desc: "全局热键 · HTTP 代理 · 启动项";
+                                active: root.section == 4;
+                                clicked => { root.section = 4; }
+                            }
+                        }
+                    }
+
+                    // Bottom live status card
+                    Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: Theme.panel-solid;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "本地代理"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: root.proxy-running ? Theme.emerald : Theme.dim;
+                                    }
+                                    Text {
+                                        text: root.proxy-running ? "运行中" : "已停止";
+                                        color: root.proxy-running ? Theme.emerald : Theme.dim;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "唤出热键"; color: Theme.muted; font-size: 11px; }
+                                Text {
+                                    text: root.hotkey-display;
+                                    color: Theme.text;
+                                    font-family: "Consolas";
+                                    font-size: 11px;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: Theme.line; }
+            }
+
+            // Right Content Area
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0px;
+
+                // Sticky section header
+                Rectangle {
+                    height: 62px;
+                    background: Theme.win-bg;
+                    HorizontalLayout {
+                        padding-left: 26px;
+                        padding-right: 26px;
+                        alignment: space-between;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: root.section == 0 ? "外观与动效"
+                                    : root.section == 1 ? "展示台与角色"
+                                    : root.section == 2 ? "顶岛展示项"
+                                    : root.section == 3 ? "提醒通知"
+                                    : "系统与代理";
+                                color: Theme.text;
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: root.section == 0 ? "主题色 · 光效色系 · 动效独立开关"
+                                    : root.section == 1 ? "内置示例预设可整体隐藏或自由改名 · 贴合原著的专属动作引擎"
+                                    : root.section == 2 ? "自由组合收起态胶囊右侧展示的微组件"
+                                    : root.section == 3 ? "收起态底部无割裂滑出提醒，悬停自动暂停倒计时"
+                                    : "全局唤出热键录制 · 本地免证书 HTTP 代理 · 系统行为";
+                                color: Theme.dim;
+                                font-size: 11.5px;
+                            }
+                        }
+                        Rectangle {
+                            height: 26px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            background: Theme.sub;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "更改自动保存并即时生效";
+                                    color: Theme.dim;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    MatteDivider { y: parent.height - 1px; width: 100%; }
+                }
+
+                // Scrollable Section Body
+                ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        padding: 24px;
+                        spacing: 16px;
+                        alignment: start;
+
+                        // ==================== SECTION 0: 外观与动效 ====================
+                        if root.section == 0 : VerticalLayout {
+                            spacing: 16px;
+                            max-width: 780px;
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text { text: "外观主题"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                        Text { text: "顶岛工作台与独立配置窗口同步应用所选主题"; color: Theme.dim; font-size: 11.5px; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        for tm in [
+                                            { id: "light", lbl: "浅色哑光" },
+                                            { id: "dark", lbl: "深色哑光" },
+                                            { id: "system", lbl: "跟随系统" },
+                                        ] : ActionBtn {
+                                            horizontal-stretch: 1;
+                                            label: tm.lbl;
+                                            active: root.theme-mode == tm.id;
+                                            clicked => { root.set-theme-mode(tm.id); }
+                                        }
+                                    }
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text { text: "外缘光效色系"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            for pal in [
+                                                { id: "tri", lbl: "三色流光" },
+                                                { id: "roxy", lbl: "水蓝" },
+                                                { id: "sylphy", lbl: "翠风" },
+                                                { id: "eris", lbl: "绯红" },
+                                                { id: "silver", lbl: "极简银白" },
+                                            ] : ActionBtn {
+                                                compact: true;
+                                                label: pal.lbl;
+                                                active: root.aura-palette == pal.id;
+                                                clicked => { root.set-aura-palette(pal.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "动效独立开关"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text { text: "办公演示时可一键静默全部动效"; color: Theme.dim; font-size: 11.5px; }
+                                        }
+                                        ActionBtn {
+                                            label: root.any-fx-on ? "一键全静默" : "恢复全部动效";
+                                            clicked => { root.toggle-all-fx(); }
+                                        }
+                                    }
+                                    for fx in [
+                                        { id: "runAnim", lbl: "角色骨骼与原著动作动画", desc: "关闭后角色保持静态高清展示", on: root.fx-run-anim },
+                                        { id: "rimGlow", lbl: "顶岛外缘流光边框", desc: "围绕顶岛轮廓缓慢流动的柔和色带", on: root.fx-rim-glow },
+                                        { id: "particles", lbl: "外围飘散粒子与火花", desc: "顶岛外侧与角色施法/剑气微粒", on: root.fx-particles },
+                                        { id: "magicCircle", lbl: "展开波纹光环", desc: "展开或收起工作台时的柔和扩散动效", on: root.fx-magic-circle },
+                                        { id: "audioWave", lbl: "顶岛律动条", desc: "收起态右侧的轻量跳动装饰条", on: root.fx-audio-wave },
+                                    ] : VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: fx.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text { text: fx.desc; color: Theme.dim; font-size: 11px; }
+                                            }
+                                            SwitchBtn {
+                                                on: fx.on;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.toggle-fx(fx.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ==================== SECTION 1: 展示台与角色 ====================
+                        if root.section == 1 : VerticalLayout {
+                            spacing: 16px;
+                            max-width: 780px;
+
+                            // Live stage preview
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "展示台实时预览"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text {
+                                                text: root.preview-action-id == "auto"
+                                                    ? "实时同步顶部展示台，可点下方动作直接演练角色技能与联动效果"
+                                                    : ("正在循环演练 · " + root.preview-action-label);
+                                                color: root.preview-action-id == "auto" ? Theme.dim : Theme.emerald;
+                                                font-size: 11px;
+                                            }
+                                        }
+                                        if root.preview-action-id != "auto" : VerticalLayout {
+                                            alignment: center;
+                                            ActionBtn {
+                                                compact: true;
+                                                label: "恢复自动";
+                                                clicked => { root.set-action-preview(root.preview-target, "auto"); }
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        height: root.preview-combo-flame-tier > 0 ? 104px : 76px;
+                                        border-radius: 10px;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        background: Theme.sub;
+                                        clip: true;
+
+                                        VerticalLayout {
+                                            padding: 0px;
+                                            spacing: 0px;
+                                            Rectangle {
+                                                height: 76px;
+                                                background: transparent;
+                                                if root.preview-stage-w > 0px : Image {
+                                                    width: min(parent.width - 16px, root.preview-stage-w);
+                                                    height: min(parent.height - 8px, root.preview-stage-h);
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    source: root.preview-stage-img;
+                                                    image-fit: contain;
+                                                }
+                                                if root.preview-stage-w <= 0px : Text {
+                                                    text: "当前未启用任何角色，顶岛保持极简纯信息模式";
+                                                    color: Theme.dim;
+                                                    font-size: 12px;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            if root.preview-combo-flame-tier > 0 : Rectangle {
+                                                height: 28px;
+                                                min-width: 0px;
+                                                preferred-width: 0px;
+                                                clip: true;
+                                                background: root.preview-combo-flame-tier == 3
+                                                    ? #081726
+                                                    : (root.preview-combo-flame-tier == 2 ? #1f0d08 : #1d1209);
+                                                Image {
+                                                    x: 0px;
+                                                    y: 0px;
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    min-width: 0px;
+                                                    preferred-width: 0px;
+                                                    source: root.preview-combo-flame-img;
+                                                    image-fit: fill;
+                                                }
+                                                HorizontalLayout {
+                                                    padding-left: 14px;
+                                                    padding-right: 14px;
+                                                    alignment: center;
+                                                    Text {
+                                                        text: root.preview-combo-text;
+                                                        color: root.preview-combo-flame-tier == 3
+                                                            ? #e0f2fe
+                                                            : (root.preview-combo-flame-tier == 2 ? #fef08a : #ffedd5);
+                                                        font-size: 12px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.preview-stage-w > 0px : VerticalLayout {
+                                        spacing: 8px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "动作演练场"; color: Theme.text; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                for tgt in [
+                                                    { id: "sylphy", lbl: root.guardian-name-sylphy },
+                                                    { id: "roxy", lbl: root.guardian-name-roxy },
+                                                    { id: "rudeus", lbl: root.guardian-name-rudeus },
+                                                    { id: "eris", lbl: root.guardian-name-eris },
+                                                ] : ActionBtn {
+                                                    compact: true;
+                                                    label: tgt.lbl;
+                                                    active: root.preview-target == tgt.id;
+                                                    clicked => { root.preview-target = tgt.id; }
+                                                }
+                                            }
+                                        }
+
+                                        // Exclusive character signature skills
+                                        if root.preview-target == "sylphy" : HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            for act in [
+                                                { id: "sylphy_glide", lbl: "风之滑翔" },
+                                                { id: "sylphy_heal", lbl: "治愈绽放" },
+                                                { id: "sylphy_barrier", lbl: "无咏唱结界" },
+                                                { id: "sylphy_blade", lbl: "风刃连斩" },
+                                            ] : ActionBtn {
+                                                compact: true;
+                                                label: act.lbl;
+                                                active: root.preview-action-id == act.id && root.preview-action-target == "sylphy";
+                                                clicked => { root.set-action-preview("sylphy", act.id); }
+                                            }
+                                        }
+
+                                        if root.preview-target == "roxy" : HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            for act in [
+                                                { id: "roxy_lightning", lbl: "雷光积雨云" },
+                                                { id: "roxy_icicle", lbl: "冰柱齐射" },
+                                                { id: "roxy_circle", lbl: "水圣魔法阵" },
+                                                { id: "roxy_blink", lbl: "帽檐眨眼" },
+                                            ] : ActionBtn {
+                                                compact: true;
+                                                label: act.lbl;
+                                                active: root.preview-action-id == act.id && root.preview-action-target == "roxy";
+                                                clicked => { root.set-action-preview("roxy", act.id); }
+                                            }
+                                        }
+
+                                        if root.preview-target == "rudeus" : HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            for act in [
+                                                { id: "rudeus_cannon", lbl: "无咏唱岩炮弹" },
+                                                { id: "rudeus_quagmire", lbl: "泥沼术" },
+                                                { id: "rudeus_eye", lbl: "预见之眼" },
+                                                { id: "rudeus_pillar", lbl: "土柱突刺" },
+                                            ] : ActionBtn {
+                                                compact: true;
+                                                label: act.lbl;
+                                                active: root.preview-action-id == act.id && root.preview-action-target == "rudeus";
+                                                clicked => { root.set-action-preview("rudeus", act.id); }
+                                            }
+                                        }
+
+                                        if root.preview-target == "eris" : HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            for act in [
+                                                { id: "eris_sword", lbl: "光之太刀" },
+                                                { id: "eris_maddog", lbl: "狂犬三连斩" },
+                                                { id: "eris_touki", lbl: "绯红斗气" },
+                                                { id: "eris_tsundere", lbl: "傲娇跺脚" },
+                                            ] : ActionBtn {
+                                                compact: true;
+                                                label: act.lbl;
+                                                active: root.preview-action-id == act.id && root.preview-action-target == "eris";
+                                                clicked => { root.set-action-preview("eris", act.id); }
+                                            }
+                                        }
+
+                                        // Shared universal & interactive actions scoped to the selected character
+                                        VerticalLayout {
+                                            spacing: 6px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for act in [
+                                                    { id: "run", lbl: "日常慢跑" },
+                                                    { id: "sprint", lbl: "冲刺加速" },
+                                                    { id: "hop", lbl: "开心跳跃" },
+                                                    { id: "wave", lbl: "挥手招呼" },
+                                                    { id: "dash", lbl: "滑步冲刺" },
+                                                    { id: "peek", lbl: "探头张望" },
+                                                    { id: "sit", lbl: "坐下歇息" },
+                                                ] : ActionBtn {
+                                                    compact: true;
+                                                    label: act.lbl;
+                                                    active: root.preview-action-id == act.id && root.preview-action-target == root.preview-target;
+                                                    clicked => { root.set-action-preview(root.preview-target, act.id); }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for act in [
+                                                    { id: "typing_burst", lbl: "打字连击火焰" },
+                                                    { id: "hydrate", lbl: "久坐喝水提醒" },
+                                                    { id: "auto", lbl: "恢复自动巡演" },
+                                                ] : ActionBtn {
+                                                    compact: true;
+                                                    label: act.lbl;
+                                                    active: act.id == "auto"
+                                                        ? root.preview-action-id == "auto"
+                                                        : (root.preview-action-id == act.id && root.preview-action-target == root.preview-target);
+                                                    clicked => { root.set-action-preview(root.preview-target, act.id); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Hideable Built-in Preset Pack + Editable Aliases
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "内置示例角色包"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text { text: "可隐藏角色或自定义显示名称"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        SwitchBtn {
+                                            on: root.show-builtin-chars;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.toggle-show-builtins(); }
+                                        }
+                                    }
+
+                                    if root.show-builtin-chars : VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "独立角色开关与昵称自定义"; color: Theme.muted; font-size: 11.5px; vertical-alignment: center; }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                ActionBtn { compact: true; label: "全部开启"; clicked => { root.set-all-builtins(true); } }
+                                                ActionBtn { compact: true; label: "全部关闭"; clicked => { root.set-all-builtins(false); } }
+                                            }
+                                        }
+
+                                        for ch in root.builtin-roster : Rectangle {
+                                            height: 60px;
+                                            border-radius: 10px;
+                                            border-width: 1px;
+                                            border-color: Theme.line;
+                                            background: Theme.sub;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 12px;
+                                                spacing: 10px;
+
+                                                Rectangle {
+                                                    width: 44px;
+                                                    height: 44px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 8px;
+                                                    border-width: 1px;
+                                                    border-color: ch.aura-color;
+                                                    background: Theme.panel-solid;
+                                                    Image {
+                                                        width: 36px;
+                                                        height: 36px;
+                                                        x: 4px;
+                                                        y: 4px;
+                                                        source: ch.preview-img;
+                                                        image-fit: contain;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: center;
+                                                    spacing: 3px;
+                                                    LineEdit {
+                                                        height: 26px;
+                                                        text: ch.display-name;
+                                                        placeholder-text: ch.default-name;
+                                                        accepted(v) => { root.commit-alias(ch.id, v); }
+                                                        edited(v) => { root.commit-alias(ch.id, v); }
+                                                    }
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        alignment: start;
+                                                        Rectangle {
+                                                            height: 18px;
+                                                            border-radius: 4px;
+                                                            background: ch.is-sword ? Theme.sword-bg : Theme.mage-bg;
+                                                            HorizontalLayout {
+                                                                padding-left: 6px;
+                                                                padding-right: 6px;
+                                                                Text {
+                                                                    text: ch.role-badge;
+                                                                    color: ch.is-sword ? Theme.sword-fg : Theme.mage-fg;
+                                                                    font-size: 10px;
+                                                                    font-weight: 600;
+                                                                    vertical-alignment: center;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                SwitchBtn {
+                                                    on: ch.enabled;
+                                                    y: (parent.height - self.height) / 2;
+                                                    clicked => { root.toggle-roster-item(ch.id, true); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Desktop Sticky Default Guardian
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "桌面贴片与默认守卫"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text { text: "开启后新贴片自动派出默认守卫趴在顶部，左键摸头，悬停可切换姿态或换人"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        SwitchBtn {
+                                            on: root.sticky-guardian;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.toggle-system-flag("stickyGuardian"); }
+                                        }
+                                    }
+
+                                    if root.sticky-guardian : MatteDivider {}
+
+                                    if root.sticky-guardian : VerticalLayout {
+                                        spacing: 8px;
+                                        Text { text: "默认守卫角色"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            for gc in [
+                                                { id: "auto", lbl: "自动轮换" },
+                                                { id: "sylphy", lbl: root.guardian-name-sylphy },
+                                                { id: "roxy", lbl: root.guardian-name-roxy },
+                                                { id: "rudeus", lbl: root.guardian-name-rudeus },
+                                                { id: "eris", lbl: root.guardian-name-eris },
+                                            ] : ActionBtn {
+                                                compact: true;
+                                                label: gc.lbl;
+                                                active: root.sticky-guardian-char == gc.id;
+                                                clicked => { root.set-sticky-guardian-char(gc.id); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.sticky-guardian : MatteDivider {}
+
+                                    if root.sticky-guardian : HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "默认守卫姿态"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                            Text { text: "新贴片生成时默认使用的动作，切换后同步应用到当前桌面贴片"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                for gp in [
+                                                    { id: 0, lbl: "打盹" },
+                                                    { id: 1, lbl: "挥手" },
+                                                    { id: 2, lbl: "绝技" },
+                                                    { id: 3, lbl: "小跑" },
+                                                ] : ActionBtn {
+                                                    compact: true;
+                                                    label: gp.lbl;
+                                                    active: root.sticky-guardian-pose == gp.id;
+                                                    clicked => { root.set-sticky-guardian-pose(gp.id); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Custom Character Packs
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: root.custom-roster.length > 0 ? ("自定义角色包 · " + root.custom-roster.length + " 个") : "自定义角色包"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text { text: "支持透明 PNG 骨骼、序列帧及 GIF / WebP，支持配置 sword / mage 流派"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ActionBtn { compact: true; label: "角色目录"; clicked => { root.open-characters-dir(); } }
+                                            ActionBtn { compact: true; label: "重新扫描"; clicked => { root.rescan-packs(); } }
+                                            ActionBtn { compact: true; label: "接入文档"; clicked => { root.open-character-docs(); } }
+                                        }
+                                    }
+
+                                    if root.custom-roster.length == 0 : Rectangle {
+                                        height: 44px;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        background: Theme.sub;
+                                        Text {
+                                            text: "点击「角色目录」放入透明 PNG / GIF / WebP 或含 character.json 的文件夹，再点「重新扫描」即可登台。";
+                                            color: Theme.muted;
+                                            font-size: 11.5px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    for cp in root.custom-roster : Rectangle {
+                                        height: 52px;
+                                        border-radius: 10px;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        background: Theme.sub;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 10px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 2px;
+                                                LineEdit {
+                                                    height: 24px;
+                                                    text: cp.display-name;
+                                                    placeholder-text: cp.default-name;
+                                                    accepted(v) => { root.commit-alias(cp.id, v); }
+                                                    edited(v) => { root.commit-alias(cp.id, v); }
+                                                }
+                                                Text { text: cp.role-badge; color: Theme.dim; font-size: 10px; }
+                                            }
+                                            SwitchBtn {
+                                                on: cp.enabled;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.toggle-roster-item(cp.id, false); }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        ActionBtn {
+                                            label: "快速替换单张 GIF / WebP";
+                                            clicked => { root.pick-custom-media(); }
+                                        }
+                                        if root.has-custom-media : ActionBtn {
+                                            label: "恢复角色展示台";
+                                            clicked => { root.clear-custom-media(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Action & Runway Specs
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+                                    Text { text: "动作表现与跑道规格"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text { text: "动作表现模式"; color: Theme.text; font-size: 12.5px; vertical-alignment: center; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ActionBtn { compact: true; label: "自由随机展示"; active: root.showcase-mode == "random"; clicked => { root.set-showcase-mode("random"); } }
+                                            ActionBtn { compact: true; label: "全员奔跑"; active: root.showcase-mode == "run"; clicked => { root.set-showcase-mode("run"); } }
+                                            ActionBtn { compact: true; label: "呼吸待机"; active: root.showcase-mode == "idle"; clicked => { root.set-showcase-mode("idle"); } }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ActionBtn { compact: true; label: "原地交替跑"; active: root.run-mode == "treadmill"; clicked => { root.set-run-mode("treadmill"); } }
+                                            ActionBtn { compact: true; label: "自由巡游"; active: root.run-mode == "patrol"; clicked => { root.set-run-mode("patrol"); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "步频 " + root.run-speed; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                            Slider {
+                                                width: 120px;
+                                                minimum: 1;
+                                                maximum: 10;
+                                                value: root.run-speed;
+                                                changed(v) => { root.set-run-speed(round(v)); }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text { text: "展示台宽度"; color: Theme.text; font-size: 12.5px; vertical-alignment: center; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ActionBtn { compact: true; label: "自动紧凑"; active: root.runway-width-mode == "auto"; clicked => { root.set-runway-width-mode("auto"); } }
+                                            ActionBtn { compact: true; label: "自定义 " + root.runway-custom-width + "px"; active: root.runway-width-mode == "custom"; clicked => { root.set-runway-width-mode("custom"); } }
+                                        }
+                                    }
+
+                                    if root.runway-width-mode == "custom" : HorizontalLayout {
+                                        spacing: 10px;
+                                        Text { text: "140px"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                        Slider {
+                                            horizontal-stretch: 1;
+                                            minimum: 140;
+                                            maximum: 520;
+                                            value: root.runway-custom-width;
+                                            changed(v) => { root.set-runway-custom-width(round(v / 10) * 10); }
+                                        }
+                                        Text { text: "520px"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text { text: "展示清晰度 / 尺寸"; color: Theme.text; font-size: 12.5px; vertical-alignment: center; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ActionBtn { compact: true; label: "标准"; active: root.character-scale <= 33; clicked => { root.set-character-scale(31); } }
+                                            ActionBtn { compact: true; label: "偏大"; active: root.character-scale > 33 && root.character-scale <= 40; clicked => { root.set-character-scale(38); } }
+                                            ActionBtn { compact: true; label: "大号"; active: root.character-scale > 40; clicked => { root.set-character-scale(44); } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ==================== SECTION 2: 顶岛展示项 ====================
+                        if root.section == 2 : VerticalLayout {
+                            spacing: 16px;
+                            max-width: 780px;
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 10px;
+                                    Text { text: "顶岛收起态展示内容"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "当前时间"; hint: "HH:mm"; on: root.w-clock; clicked => { root.toggle-pill-widget("clock"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "日期与周几"; hint: "11/29 周日"; on: root.w-date; clicked => { root.toggle-pill-widget("date"); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "显示秒数"; hint: "配合当前时间"; on: root.w-seconds; clicked => { root.toggle-pill-widget("seconds"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "CPU 占用"; hint: "实时百分比"; on: root.w-cpu; clicked => { root.toggle-pill-widget("cpu"); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "内存占用"; hint: "系统物理内存"; on: root.w-ram; clicked => { root.toggle-pill-widget("ram"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "实时网速"; hint: "当前下行速率"; on: root.w-net; clicked => { root.toggle-pill-widget("net"); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "接口捕获"; hint: "捕获条数直达检索"; on: root.w-captures; clicked => { root.toggle-pill-widget("captures"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "暂存文件"; hint: "已拖入文件计数"; on: root.w-files; clicked => { root.toggle-pill-widget("files"); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "最新剪贴"; hint: "点击快速再次复制"; on: root.w-latest-clip; clicked => { root.toggle-pill-widget("latestClip"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "便签 / 短句"; hint: "自定义短句或便签首行"; on: root.w-note-line; clicked => { root.toggle-pill-widget("noteLine"); } }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "顶岛自定义短句"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text { text: "开启「便签 / 短句」后显示在顶岛右侧；留空将自动显示随手便签第一行"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        SwitchBtn { on: root.w-note-line; clicked => { root.toggle-pill-widget("noteLine"); } }
+                                    }
+                                    LineEdit {
+                                        height: 32px;
+                                        text <=> root.w-custom-note;
+                                        placeholder-text: "例如：专注编码中 · 今日目标…";
+                                        edited(v) => { root.set-custom-note(v); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ==================== SECTION 3: 提醒通知 ====================
+                        if root.section == 3 : VerticalLayout {
+                            spacing: 16px;
+                            max-width: 780px;
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "顶岛提醒通知"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text { text: "收起态时从顶岛底部无割裂滑出轻提示，鼠标悬停自动暂停倒计时"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            ActionBtn {
+                                                compact: true;
+                                                label: "测试提醒";
+                                                clicked => { root.test-notify-preview(); }
+                                            }
+                                        }
+                                    }
+
+                                    for nf in [
+                                        { id: "json", lbl: "Postman / HTTP 大 JSON 捕获提醒", desc: "捕获接口响应后显示大小与路径，点击直达检索树", on: root.n-json-capture },
+                                        { id: "clip", lbl: "剪贴板收入轻提醒", desc: "复制文本或较大 JSON 时在顶岛给出轻量反馈", on: root.n-clip-capture },
+                                        { id: "stash", lbl: "文件拖入暂存提醒", desc: "拖入文件后提示数量并支持一键跳转暂存台", on: root.n-stash-drop },
+                                    ] : VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: nf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text { text: nf.desc; color: Theme.dim; font-size: 11px; }
+                                            }
+                                            SwitchBtn { on: nf.on; clicked => { root.toggle-notify(nf.id); } }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text { text: "接口 JSON 提醒阈值"; color: Theme.text; font-size: 12.5px; vertical-alignment: center; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ActionBtn { compact: true; label: "全部"; active: root.n-json-min-kb == 0; clicked => { root.set-notify-min-kb(0); } }
+                                            ActionBtn { compact: true; label: "≥100K"; active: root.n-json-min-kb == 100; clicked => { root.set-notify-min-kb(100); } }
+                                            ActionBtn { compact: true; label: "≥500K"; active: root.n-json-min-kb == 500; clicked => { root.set-notify-min-kb(500); } }
+                                            ActionBtn { compact: true; label: "≥1M"; active: root.n-json-min-kb == 1024; clicked => { root.set-notify-min-kb(1024); } }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    VerticalLayout {
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text {
+                                                    text: root.n-duration-secs == 0
+                                                        ? "自动消失时长 · 手动关闭"
+                                                        : ("自动消失时长 · " + root.n-duration-secs + " 秒");
+                                                    color: Theme.text;
+                                                    font-size: 12.5px;
+                                                    font-weight: 500;
+                                                }
+                                                Text {
+                                                    text: "支持 1 ~ 60 秒自定义，设为 0 秒或选「手动关闭」则一直停留至手动关闭";
+                                                    color: Theme.dim;
+                                                    font-size: 11px;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                HorizontalLayout {
+                                                    spacing: 5px;
+                                                    for preset in [
+                                                        { s: 2, lbl: "2s" },
+                                                        { s: 4, lbl: "4s" },
+                                                        { s: 8, lbl: "8s" },
+                                                        { s: 15, lbl: "15s" },
+                                                        { s: 30, lbl: "30s" },
+                                                        { s: 0, lbl: "手动关闭" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: preset.lbl;
+                                                        active: root.n-duration-secs == preset.s;
+                                                        clicked => { root.set-notify-duration(preset.s); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            ActionBtn {
+                                                compact: true;
+                                                label: "−";
+                                                clicked => { root.set-notify-duration(max(0, root.n-duration-secs - 1)); }
+                                            }
+                                            Text { text: "手动"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                            Slider {
+                                                horizontal-stretch: 1;
+                                                minimum: 0;
+                                                maximum: 60;
+                                                value: root.n-duration-secs;
+                                                changed(v) => { root.set-notify-duration(round(v)); }
+                                            }
+                                            Text { text: "60s"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                            ActionBtn {
+                                                compact: true;
+                                                label: "+";
+                                                clicked => { root.set-notify-duration(min(60, root.n-duration-secs + 1)); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Typing Rhythm & Sedentary Drink-Water Reminder
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "打字连击节拍联动"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text {
+                                                text: root.typing-stats-text != ""
+                                                    ? root.typing-stats-text
+                                                    : "仅统计非阻塞敲击频次，绝不读取或记录任何按键内容";
+                                                color: Theme.dim;
+                                                font-size: 11px;
+                                            }
+                                        }
+                                        SwitchBtn {
+                                            on: root.typing-rhythm-enabled;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.toggle-notify("typingRhythm"); }
+                                        }
+                                    }
+
+                                    if root.typing-rhythm-enabled : VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: "连击里程碑轻气泡"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text { text: "连续高速输入破 30 / 60 / 100 连击时触发角色招式并飘出鼓励气泡"; color: Theme.dim; font-size: 11px; }
+                                            }
+                                            SwitchBtn {
+                                                on: root.typing-combo-bubble;
+                                                clicked => { root.toggle-notify("typingComboBubble"); }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "久坐喝水提醒"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text {
+                                                text: root.hydrate-status-text != ""
+                                                    ? root.hydrate-status-text
+                                                    : "离开键鼠超时自动重置，全屏游戏与番茄钟专注期间自动免打扰";
+                                                color: Theme.dim;
+                                                font-size: 11px;
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            if root.hydrate-reminder-enabled : ActionBtn {
+                                                compact: true;
+                                                label: "重置计时";
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.reset-hydrate-timer(); }
+                                            }
+                                            if root.hydrate-reminder-enabled : ActionBtn {
+                                                compact: true;
+                                                label: "测试提醒";
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.test-hydrate-reminder(); }
+                                            }
+                                            SwitchBtn {
+                                                on: root.hydrate-reminder-enabled;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.toggle-notify("hydrateReminder"); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.hydrate-reminder-enabled : VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        VerticalLayout {
+                                            spacing: 8px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text {
+                                                    text: "连续专注间隔 · " + root.hydrate-interval-mins + " 分钟";
+                                                    color: Theme.text;
+                                                    font-size: 12.5px;
+                                                    font-weight: 500;
+                                                    vertical-alignment: center;
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 5px;
+                                                    for m in [30, 45, 60, 90] : ActionBtn {
+                                                        compact: true;
+                                                        label: m + " 分钟";
+                                                        active: root.hydrate-interval-mins == m;
+                                                        clicked => { root.set-hydrate-interval(m); }
+                                                    }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                Text { text: "15 分"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                                Slider {
+                                                    horizontal-stretch: 1;
+                                                    minimum: 15;
+                                                    maximum: 120;
+                                                    value: root.hydrate-interval-mins;
+                                                    changed(v) => { root.set-hydrate-interval(round(v / 5) * 5); }
+                                                }
+                                                Text { text: "120 分"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                            }
+                                        }
+
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: "离开自动重置时长"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text { text: "离开键鼠超过该时长判定已起身休息，久坐计时自动清零"; color: Theme.dim; font-size: 11px; }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                HorizontalLayout {
+                                                    spacing: 5px;
+                                                    for r in [2, 3, 5, 10] : ActionBtn {
+                                                        compact: true;
+                                                        label: r + " 分钟";
+                                                        active: root.hydrate-idle-reset-mins == r;
+                                                        clicked => { root.set-hydrate-idle-reset(r); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ==================== SECTION 4: 系统与代理 ====================
+                        if root.section == 4 : VerticalLayout {
+                            spacing: 16px;
+                            max-width: 780px;
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text { text: "快捷键与系统行为"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                        Text { text: "按住顶岛空白处可左右拖动位置"; color: Theme.dim; font-size: 11px; }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "全局唤出热键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                            Text {
+                                                text: root.recording-hotkey ? "请按下组合键，按 Esc 取消" : "任意应用中一键展开或收起工作台";
+                                                color: root.recording-hotkey ? Theme.emerald : Theme.dim;
+                                                font-size: 11px;
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ActionBtn {
+                                                active: root.recording-hotkey;
+                                                label: root.recording-hotkey ? "请按下组合键…" : root.hotkey-display;
+                                                clicked => {
+                                                    root.toggle-hotkey-recording();
+                                                    hk-scope.focus();
+                                                }
+                                            }
+                                            if root.hotkey-has-value && !root.recording-hotkey : ActionBtn {
+                                                label: "清空";
+                                                clicked => { root.clear-hotkey(); }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "队列粘贴快捷键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                            Text { text: "用专属热键把选中内容加入待粘队列，普通 Ctrl + C 不会入队"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            if root.queue-count > 0 : ActionBtn {
+                                                compact: true;
+                                                label: "清空队列 · " + root.queue-count;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.clear-queue(); }
+                                            }
+                                            SwitchBtn {
+                                                on: root.queue-mode;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.toggle-system-flag("queueMode"); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.queue-mode : VerticalLayout {
+                                        spacing: 12px;
+
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: "复制并入队热键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text {
+                                                    text: root.recording-queue-copy-hotkey ? "请按下组合键，按 Esc 取消" : "任意软件选中内容后按下，复制并按顺序加入待粘队列";
+                                                    color: root.recording-queue-copy-hotkey ? Theme.emerald : Theme.dim;
+                                                    font-size: 11px;
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                ActionBtn {
+                                                    active: root.recording-queue-copy-hotkey;
+                                                    label: root.recording-queue-copy-hotkey ? "请按下组合键…" : root.queue-copy-hotkey-display;
+                                                    clicked => {
+                                                        root.toggle-queue-copy-hotkey-recording();
+                                                        hk-scope.focus();
+                                                    }
+                                                }
+                                                if root.queue-copy-hotkey-has-value && !root.recording-queue-copy-hotkey : ActionBtn {
+                                                    label: "清空";
+                                                    clicked => { root.clear-queue-copy-hotkey(); }
+                                                }
+                                            }
+                                        }
+
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: "逐条粘贴热键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text {
+                                                    text: root.recording-queue-hotkey ? "请按下组合键，按 Esc 取消" : "任意输入框按下后按入队顺序逐条粘出，粘完自动清空";
+                                                    color: root.recording-queue-hotkey ? Theme.emerald : Theme.dim;
+                                                    font-size: 11px;
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                ActionBtn {
+                                                    active: root.recording-queue-hotkey;
+                                                    label: root.recording-queue-hotkey ? "请按下组合键…" : root.queue-hotkey-display;
+                                                    clicked => {
+                                                        root.toggle-queue-hotkey-recording();
+                                                        hk-scope.focus();
+                                                    }
+                                                }
+                                                if root.queue-hotkey-has-value && !root.recording-queue-hotkey : ActionBtn {
+                                                    label: "清空";
+                                                    clicked => { root.clear-queue-hotkey(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    for sf in [
+                                        { id: "hoverExpand", lbl: "鼠标悬停自动展开", desc: "光标停在顶岛片刻自动展开", on: root.hover-expand },
+                                        { id: "autoCollapse", lbl: "移出自动收起", desc: "移出面板或点击外部时自动收起", on: root.auto-collapse },
+                                    ] : VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: sf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text { text: sf.desc; color: Theme.dim; font-size: 11px; }
+                                            }
+                                            SwitchBtn { on: sf.on; clicked => { root.toggle-system-flag(sf.id); } }
+                                        }
+                                    }
+
+                                    if root.auto-collapse : VerticalLayout {
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "移出后收起延迟 · " + (floor(root.auto-collapse-delay-ms / 100) / 10) + " 秒";
+                                                color: Theme.muted;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                for preset in [
+                                                    { ms: 200, lbl: "0.2s" },
+                                                    { ms: 400, lbl: "0.4s" },
+                                                    { ms: 800, lbl: "0.8s" },
+                                                    { ms: 1500, lbl: "1.5s" },
+                                                    { ms: 3000, lbl: "3.0s" },
+                                                ] : ActionBtn {
+                                                    compact: true;
+                                                    label: preset.lbl;
+                                                    active: root.auto-collapse-delay-ms == preset.ms;
+                                                    clicked => { root.set-auto-collapse-delay(preset.ms); }
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Text { text: "0.1s"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                            Slider {
+                                                horizontal-stretch: 1;
+                                                minimum: 100;
+                                                maximum: 3000;
+                                                value: root.auto-collapse-delay-ms;
+                                                changed(v) => { root.set-auto-collapse-delay(round(v / 100) * 100); }
+                                            }
+                                            Text { text: "3.0s"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                        }
+                                    }
+
+                                    for sf in [
+                                        { id: "singleClickPaste", lbl: "剪贴板单击直接粘贴", desc: "悬停实时预览，单击或回车直接粘贴", on: root.single-click-paste },
+                                        { id: "startup", lbl: "开机自启动", desc: "登录 Windows 后自动驻留屏幕顶边", on: root.launch-at-startup },
+                                        { id: "fullscreen", lbl: "全屏游戏 / 视频自动隐身", desc: "检测到独占全屏应用时自动隐藏顶岛", on: root.hide-on-fullscreen },
+                                        { id: "cpuSpeed", lbl: "CPU 负载联动加速跑动", desc: "系统负载升高时展示台角色步频同步加快", on: root.cpu-reactive-speed },
+                                        { id: "pauseClip", lbl: "剪贴板自动监听", desc: "自动记录新复制的内容，关闭后暂停记录，已有历史不受影响", on: !root.capture-paused },
+                                    ] : VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text { text: sf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                                Text { text: sf.desc; color: Theme.dim; font-size: 11px; }
+                                            }
+                                            SwitchBtn { on: sf.on; clicked => { root.toggle-system-flag(sf.id); } }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 8px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text {
+                                                    text: "剪贴板历史上限 · " + root.max-history + " 条";
+                                                    color: Theme.text;
+                                                    font-size: 12.5px;
+                                                    font-weight: 500;
+                                                }
+                                                Text {
+                                                    text: root.stored-clip-summary;
+                                                    color: Theme.dim;
+                                                    font-size: 11px;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                HorizontalLayout {
+                                                    spacing: 5px;
+                                                    for preset in [
+                                                        { n: 50, lbl: "50" },
+                                                        { n: 100, lbl: "100" },
+                                                        { n: 300, lbl: "300" },
+                                                        { n: 500, lbl: "500" },
+                                                        { n: 1000, lbl: "1000" },
+                                                        { n: 2000, lbl: "2000" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: preset.lbl;
+                                                        active: root.max-history == preset.n;
+                                                        clicked => { root.set-max-history(preset.n); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Text { text: "30 条"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                            Slider {
+                                                horizontal-stretch: 1;
+                                                minimum: 30;
+                                                maximum: 2000;
+                                                value: root.max-history;
+                                                changed(v) => { root.set-max-history(round(v / 10) * 10); }
+                                            }
+                                            Text { text: "2000 条"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "HTTP 接口 JSON 自动捕获代理"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            Text { text: "免证书直通代理，在 Postman 设置 HTTP 代理后即可自动捕获超大 JSON 响应"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        SwitchBtn { on: root.proxy-enabled; clicked => { root.toggle-system-flag("proxy"); } }
+                                    }
+
+                                    Rectangle {
+                                        border-radius: 10px;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        background: Theme.sub;
+                                        HorizontalLayout {
+                                            padding: 12px;
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                spacing: 3px;
+                                                horizontal-stretch: 1;
+                                                Text {
+                                                    text: root.proxy-addr + "  ·  " + root.proxy-stats;
+                                                    color: Theme.text;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                }
+                                                if root.proxy-last-event != "" : Text {
+                                                    text: "最近记录：" + root.proxy-last-event;
+                                                    color: Theme.dim;
+                                                    font-size: 11px;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                            ActionBtn {
+                                                label: "复制地址";
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.copy-proxy-addr(); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom-right Floating Toast Pill
+    if root.toast-msg != "" : Rectangle {
+        width: min(max(120px, parent.width - 260px), toast-inner.preferred-width);
+        height: 36px;
+        x: parent.width - self.width - 22px;
+        y: parent.height - self.height - 18px;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.panel-solid;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000048;
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => { root.toast-msg = ""; }
+        }
+
+        toast-inner := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 14px;
+            spacing: 8px;
+
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 4px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.emerald;
+            }
+            Text {
+                text: root.toast-msg;
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 500;
+                min-width: 0px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

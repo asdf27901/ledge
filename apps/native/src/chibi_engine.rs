@@ -1,0 +1,4485 @@
+use base64::Engine;
+use image::codecs::gif::GifDecoder;
+use image::AnimationDecoder;
+use ledge_core::{AppSettings, CustomCharacterPack, RunMode, RunwayWidthMode, ShowcaseMode};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use std::collections::HashMap;
+use std::io::Cursor;
+use tiny_skia::{
+    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
+    Stroke, Transform,
+};
+
+const UP_SYLPHY: &[u8] = include_bytes!("../assets/chibi/rig_up_sylphy.png");
+const FULL_SYLPHY: &[u8] = include_bytes!("../assets/chibi/rig_full_sylphy.png");
+const UP_ROXY: &[u8] = include_bytes!("../assets/chibi/rig_up_roxy.png");
+const FULL_ROXY: &[u8] = include_bytes!("../assets/chibi/rig_full_roxy.png");
+const UP_RUDEUS: &[u8] = include_bytes!("../assets/chibi/rig_up_rudeus.png");
+const FULL_RUDEUS: &[u8] = include_bytes!("../assets/chibi/rig_full_rudeus.png");
+const UP_ERIS: &[u8] = include_bytes!("../assets/chibi/rig_up_eris.png");
+const FULL_ERIS: &[u8] = include_bytes!("../assets/chibi/rig_full_eris.png");
+const ACT_ERIS_SLASH: &[u8] = include_bytes!("../assets/chibi/act_eris_slash.png");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChibiEvent {
+    BigJson,
+    StickyPinned,
+    PomodoroDone,
+    HeadPat,
+    HighCpu,
+    LateNight,
+    TypingBurst,
+    DrinkWater,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinKey {
+    Sylphy,
+    Roxy,
+    Rudeus,
+    Eris,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoreStyle {
+    Sylphy,
+    Roxy,
+    Rudeus,
+    Eris,
+    GenericSword,
+    GenericMage,
+    GenericGeneral,
+}
+
+pub struct BuiltinPresetInfo {
+    pub key: BuiltinKey,
+    pub id: &'static str,
+    pub default_name: &'static str,
+    pub role_badge: &'static str,
+    pub is_sword: bool,
+    pub aura_hex: &'static str,
+}
+
+pub const BUILTIN_PRESETS: [BuiltinPresetInfo; 4] = [
+    BuiltinPresetInfo {
+        key: BuiltinKey::Sylphy,
+        id: "builtin:sylphy",
+        default_name: "白发精灵法师",
+        role_badge: "无咏唱 · 风与治愈",
+        is_sword: false,
+        aura_hex: "#10b981",
+    },
+    BuiltinPresetInfo {
+        key: BuiltinKey::Roxy,
+        id: "builtin:roxy",
+        default_name: "水系魔法师",
+        role_badge: "水圣级 · 雷光冰柱",
+        is_sword: false,
+        aura_hex: "#3b82f6",
+    },
+    BuiltinPresetInfo {
+        key: BuiltinKey::Rudeus,
+        id: "builtin:rudeus",
+        default_name: "冒险者法师",
+        role_badge: "无咏唱 · 岩炮弹/泥沼",
+        is_sword: false,
+        aura_hex: "#f59e0b",
+    },
+    BuiltinPresetInfo {
+        key: BuiltinKey::Eris,
+        id: "builtin:eris",
+        default_name: "绯红剑士",
+        role_badge: "剑神流 · 光之太刀",
+        is_sword: true,
+        aura_hex: "#ef4444",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActorAction {
+    // 8 Universal actions
+    Run,
+    Sprint,
+    Hop,
+    Wave,
+    PeekLook,
+    DashSlide,
+    SitRest,
+    DrinkWater,
+    // Sylphiette (Fitz) exclusive — whisper-quiet wind, healing & silent barrier
+    SylphyWindGlide,
+    SylphyHealBloom,
+    SylphySilentBarrier,
+    SylphyWindBlade,
+    // Roxy Migurdia exclusive — Cumulonimbus lightning, icicle barrage, textbook circle, kuudere hat blink
+    RoxyCumulonimbus,
+    RoxyIcicleBarrage,
+    RoxyChantCircle,
+    RoxyHatBlink,
+    // Rudeus Greyrat exclusive — voiceless Stone Cannon, Quagmire mire, Foresight Demon Eye dodge, Earth Pillar
+    RudeusStoneCannon,
+    RudeusQuagmire,
+    RudeusForesightEye,
+    RudeusEarthPillar,
+    // Eris Boreas Greyrat exclusive — ZERO magic! Sword of Light, Mad Dog 3-hit combo, Crimson Touki burst, fierce tsundere stomp
+    ErisSwordOfLight,
+    ErisMadDogCombo,
+    ErisToukiBurst,
+    ErisFierceTsundere,
+}
+
+#[derive(Clone)]
+struct DecodedSprite {
+    pixmap: Pixmap,
+}
+
+#[derive(Clone)]
+struct AnimatedFrame {
+    pixmap: Pixmap,
+    delay_sec: f32,
+}
+
+#[derive(Clone)]
+enum ActorVisual {
+    Puppet {
+        upper: Option<DecodedSprite>,
+        full: Option<DecodedSprite>,
+        action_pose: Option<DecodedSprite>,
+    },
+    SpriteSheet {
+        sheet: DecodedSprite,
+        frame_w: u32,
+        frame_h: u32,
+        fps: f32,
+        row_run: (u32, u32),
+        row_idle: (u32, u32),
+        row_jump: (u32, u32),
+        row_cast: (u32, u32),
+    },
+    Animated {
+        frames: Vec<AnimatedFrame>,
+    },
+}
+
+#[derive(Clone)]
+struct ActorSpec {
+    id: String,
+    style: LoreStyle,
+    hip_x: f32,
+    hip_y: f32,
+    /// Counter-rotation in radians (negative tilts upper torso back upright) to cancel baked-in running lean on base sprites.
+    upright_lean: f32,
+    leg_color: Color,
+    far_leg: Color,
+    boot: Color,
+    far_boot: Color,
+    glow: Color,
+    visual: ActorVisual,
+}
+
+#[derive(Clone)]
+struct ActorRuntime {
+    action: ActorAction,
+    timer: f32,
+    duration: f32,
+    phase: f32,
+    patrol_x: f32,
+    patrol_dir: f32,
+    shots_fired: u8,
+    anim_frame_idx: usize,
+    anim_accum: f32,
+    event_locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum PreviewSpec {
+    AllAction(ActorAction, f32),
+    AllSignature,
+    ActorExclusive(String, ActorAction, f32),
+}
+
+#[derive(Clone, Copy)]
+enum ProjKind {
+    WindBlade,
+    Icicle,
+    StoneCannon,
+}
+
+struct Projectile {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    r: f32,
+    life: f32,
+    age: f32,
+    color: Color,
+    kind: ProjKind,
+}
+
+struct Spark {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    r: f32,
+    life: f32,
+    color: Color,
+}
+
+/// Fast deterministic xorshift32 RNG (zero extra crates)
+struct Rng(u32);
+impl Rng {
+    fn next_u32(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x.max(1);
+        self.0
+    }
+    fn f32(&mut self) -> f32 {
+        (self.next_u32() & 0x00FF_FFFF) as f32 / 16_777_216.0
+    }
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.f32()
+    }
+}
+
+pub struct ChibiEngine {
+    builtins: HashMap<BuiltinKey, ActorSpec>,
+    custom_actors: HashMap<String, ActorSpec>,
+    custom_single_media: Option<(String, Vec<AnimatedFrame>)>,
+    runtimes: HashMap<String, ActorRuntime>,
+    projectiles: Vec<Projectile>,
+    sparks: Vec<Spark>,
+    rng: Rng,
+    global_clock: f32,
+    squad_patrol_x: f32,
+    squad_patrol_dir: f32,
+    single_frame_idx: usize,
+    single_frame_accum: f32,
+    scratch_pixmap: Option<Pixmap>,
+    guardian_pixmap: Option<Pixmap>,
+    combo_flame_pixmap: Option<Pixmap>,
+    /// Optional live cursor gaze target inside the collapsed runway: (local_x, local_y, attentive_drag)
+    gaze_target: Option<(f32, f32, bool)>,
+    /// Smooth typing intensity in 0.0..=1.0 driven by non-blocking key-pulse rate
+    typing_intensity: f32,
+    /// Active action preview lock driven from Settings live stage preview
+    preview_spec: Option<PreviewSpec>,
+}
+
+impl ChibiEngine {
+    pub fn new() -> Self {
+        let mut builtins = HashMap::new();
+        builtins.insert(
+            BuiltinKey::Sylphy,
+            ActorSpec {
+                id: "builtin:sylphy".into(),
+                style: LoreStyle::Sylphy,
+                hip_x: 0.50,
+                hip_y: 0.72,
+                upright_lean: -0.22,
+                leg_color: hex_color("#fde2cc"),
+                far_leg: hex_color("#e2bc9f"),
+                boot: hex_color("#6e452a"),
+                far_boot: hex_color("#52321d"),
+                glow: hex_color("#10b981"),
+                visual: ActorVisual::Puppet {
+                    upper: decode_png_sprite(UP_SYLPHY),
+                    full: decode_png_sprite(FULL_SYLPHY),
+                    action_pose: None,
+                },
+            },
+        );
+        builtins.insert(
+            BuiltinKey::Roxy,
+            ActorSpec {
+                id: "builtin:roxy".into(),
+                style: LoreStyle::Roxy,
+                hip_x: 0.54,
+                hip_y: 0.77,
+                upright_lean: -0.17,
+                leg_color: hex_color("#fee7d5"),
+                far_leg: hex_color("#e2c1a9"),
+                boot: hex_color("#6b4228"),
+                far_boot: hex_color("#4d2e1b"),
+                glow: hex_color("#3b82f6"),
+                visual: ActorVisual::Puppet {
+                    upper: decode_png_sprite(UP_ROXY),
+                    full: decode_png_sprite(FULL_ROXY),
+                    action_pose: None,
+                },
+            },
+        );
+        builtins.insert(
+            BuiltinKey::Rudeus,
+            ActorSpec {
+                id: "builtin:rudeus".into(),
+                style: LoreStyle::Rudeus,
+                hip_x: 0.49,
+                hip_y: 0.72,
+                upright_lean: -0.25,
+                leg_color: hex_color("#e5dccb"),
+                far_leg: hex_color("#c9beaa"),
+                boot: hex_color("#6c4125"),
+                far_boot: hex_color("#4f2f1a"),
+                glow: hex_color("#f59e0b"),
+                visual: ActorVisual::Puppet {
+                    upper: decode_png_sprite(UP_RUDEUS),
+                    full: decode_png_sprite(FULL_RUDEUS),
+                    action_pose: None,
+                },
+            },
+        );
+        builtins.insert(
+            BuiltinKey::Eris,
+            ActorSpec {
+                id: "builtin:eris".into(),
+                style: LoreStyle::Eris,
+                hip_x: 0.55,
+                hip_y: 0.69,
+                upright_lean: -0.27,
+                leg_color: hex_color("#fde2cc"),
+                far_leg: hex_color("#e0ba9e"),
+                boot: hex_color("#5d3a24"),
+                far_boot: hex_color("#432919"),
+                glow: hex_color("#ef4444"),
+                visual: ActorVisual::Puppet {
+                    upper: decode_png_sprite(UP_ERIS),
+                    full: decode_png_sprite(FULL_ERIS),
+                    action_pose: decode_png_sprite(ACT_ERIS_SLASH),
+                },
+            },
+        );
+
+        Self {
+            builtins,
+            custom_actors: HashMap::new(),
+            custom_single_media: None,
+            runtimes: HashMap::new(),
+            projectiles: Vec::new(),
+            sparks: Vec::new(),
+            rng: Rng(0xA53C_19F7),
+            global_clock: 0.0,
+            squad_patrol_x: 28.0,
+            squad_patrol_dir: 1.0,
+            single_frame_idx: 0,
+            single_frame_accum: 0.0,
+            scratch_pixmap: None,
+            guardian_pixmap: None,
+            combo_flame_pixmap: None,
+            gaze_target: None,
+            typing_intensity: 0.0,
+            preview_spec: None,
+        }
+    }
+
+    pub fn set_gaze_target(&mut self, target: Option<(f32, f32, bool)>) {
+        self.gaze_target = target;
+    }
+
+    pub fn set_typing_intensity(&mut self, intensity: f32) {
+        self.typing_intensity = intensity.clamp(0.0, 1.0);
+    }
+
+    /// Returns `(tier, sample_combo)` cycling across all 3 flame tiers for the Settings preview strip.
+    pub fn demo_combo_tier(&self) -> (u8, u32) {
+        let cyc = (self.global_clock * 0.14).fract();
+        if cyc < 0.30 {
+            (1, 24)
+        } else if cyc < 0.65 {
+            (2, 60)
+        } else {
+            (3, 150)
+        }
+    }
+
+    /// Renders a blazing 2× supersampled Skia flame strip directly for the bottom combo banner
+    /// (zero overlap with characters on the top runway, keeping Eris's Crimson Touki distinct!).
+    pub fn render_combo_flame_strip(
+        &mut self,
+        css_w: f32,
+        css_h: f32,
+        tier: u8,
+        heat: f32,
+    ) -> Image {
+        if tier == 0 || css_w < 32.0 || css_h < 10.0 {
+            return Image::default();
+        }
+        let ss: f32 = 2.0;
+        let pw = (css_w * ss).round().max(4.0) as u32;
+        let ph = (css_h * ss).round().max(4.0) as u32;
+        let mut pixmap = match self.combo_flame_pixmap.take() {
+            Some(mut pm) if pm.width() == pw && pm.height() == ph => {
+                pm.fill(Color::TRANSPARENT);
+                pm
+            }
+            _ => match Pixmap::new(pw, ph) {
+                Some(pm) => pm,
+                None => return Image::default(),
+            },
+        };
+
+        let heat = heat.clamp(0.35, 1.0);
+        let clock = self.global_clock;
+        let (c_outer, c_mid, c_core, c_spark) = match tier {
+            3 => (
+                hex_color("#0284c7"),
+                hex_color("#38bdf8"),
+                hex_color("#e0f2fe"),
+                hex_color("#fef08a"),
+            ),
+            2 => (
+                hex_color("#dc2626"),
+                hex_color("#f97316"),
+                hex_color("#fef08a"),
+                hex_color("#fde68a"),
+            ),
+            _ => (
+                hex_color("#ea580c"),
+                hex_color("#fb923c"),
+                hex_color("#fef3c7"),
+                hex_color("#fde68a"),
+            ),
+        };
+
+        // Top subtle heat-tinted divider hairline
+        draw_line(
+            &mut pixmap,
+            ss,
+            0.0,
+            0.6,
+            css_w,
+            0.6,
+            1.0,
+            with_alpha(c_mid, 0.35 * heat),
+        );
+
+        // Molten horizon glow hugging the bottom edge of the combo strip
+        draw_line(
+            &mut pixmap,
+            ss,
+            4.0,
+            css_h - 1.5,
+            css_w - 4.0,
+            css_h - 1.5,
+            4.5,
+            with_alpha(c_outer, 0.45 * heat),
+        );
+        draw_line(
+            &mut pixmap,
+            ss,
+            8.0,
+            css_h - 0.8,
+            css_w - 8.0,
+            css_h - 0.8,
+            1.8,
+            with_alpha(c_core, 0.72 * heat),
+        );
+
+        // Organic layered tapered flame tongues dancing upward from bottom edge:
+        // count scales proportionally with strip width so flames stay sharp & spiky!
+        let count: usize = ((css_w / 12.5).round() as usize).clamp(16, 36);
+        let tier_h = match tier {
+            3 => 0.96,
+            2 => 0.82,
+            _ => 0.68,
+        };
+        for k in 0..count {
+            let u = (k as f32 + 0.5) / count as f32; // 0..1 across strip
+            let nx = (u - 0.5) * 2.0; // -1..1
+            let flank_boost = if nx.abs() > 0.36 {
+                0.78 + ((nx.abs() - 0.36) / 0.64) * 0.26
+            } else {
+                0.42 + (nx.abs() / 0.36) * 0.24
+            };
+            let phase = clock * (5.2 + (k % 5) as f32 * 0.78) + k as f32 * 1.63;
+            let flicker = 0.66 + 0.34 * phase.sin().abs();
+            let bx = u * css_w;
+            let h = css_h * tier_h * flank_boost * flicker * (0.80 + 0.20 * heat);
+            let half_w = (css_w / count as f32) * (0.56 + 0.08 * tier as f32);
+            let sway = (phase * 0.75).cos() * (2.6 + tier as f32 * 0.6);
+
+            draw_flame_tongue(
+                &mut pixmap,
+                ss,
+                bx,
+                css_h + 1.0,
+                half_w,
+                h,
+                sway,
+                with_alpha(c_outer, 0.78 * heat),
+            );
+            draw_flame_tongue(
+                &mut pixmap,
+                ss,
+                bx,
+                css_h + 1.0,
+                half_w * 0.66,
+                h * 0.72,
+                sway * 0.78,
+                with_alpha(c_mid, 0.86 * heat),
+            );
+            if tier >= 2 || k % 2 == 0 {
+                draw_flame_tongue(
+                    &mut pixmap,
+                    ss,
+                    bx,
+                    css_h + 1.0,
+                    half_w * 0.34,
+                    h * 0.44,
+                    sway * 0.55,
+                    with_alpha(c_core, 0.90 * heat),
+                );
+            }
+        }
+
+        // Rising glowing ember sparks drifting smoothly across the strip
+        let sparks_n: usize = match tier {
+            3 => 18,
+            2 => 14,
+            _ => 8,
+        };
+        for s in 0..sparks_n {
+            let su = (clock * (0.55 + (s % 4) as f32 * 0.16) + s as f32 * 0.37).fract();
+            let base_u = ((s as f32 * 0.618_034) + 0.07).fract();
+            let sx = base_u * css_w + (su * 5.2 + s as f32).sin() * 4.5;
+            let sy = css_h - 2.0 - su * (css_h - 3.5);
+            let a = (su * std::f32::consts::PI).sin() * heat;
+            let r = if s % 3 == 0 { 1.6 } else { 1.1 };
+            let col = if s % 2 == 0 { c_spark } else { c_core };
+            draw_circle_fill(&mut pixmap, ss, sx, sy, r, with_alpha(col, a * 0.92));
+        }
+
+        let img = pixmap_to_slint_image(&pixmap);
+        self.combo_flame_pixmap = Some(pixmap);
+        img
+    }
+
+    pub fn clear_action_preview(&mut self) {
+        if self.preview_spec.take().is_some() {
+            for rt in self.runtimes.values_mut() {
+                rt.event_locked = false;
+                rt.timer = rt.duration;
+            }
+        }
+    }
+
+    /// Triggers or locks a character action preview directly on the live showcase stage.
+    pub fn set_action_preview(&mut self, target: &str, action_id: &str) {
+        if action_id == "auto" {
+            self.clear_action_preview();
+            return;
+        }
+        let target_id = match target {
+            "sylphy" => Some("builtin:sylphy".to_string()),
+            "roxy" => Some("builtin:roxy".to_string()),
+            "rudeus" => Some("builtin:rudeus".to_string()),
+            "eris" => Some("builtin:eris".to_string()),
+            _ => None,
+        };
+        let make_universal = |act: ActorAction, dur: f32| match &target_id {
+            Some(tid) => PreviewSpec::ActorExclusive(tid.clone(), act, dur),
+            None => PreviewSpec::AllAction(act, dur),
+        };
+        let spec = match action_id {
+            "run" => make_universal(ActorAction::Run, 2.8),
+            "sprint" => make_universal(ActorAction::Sprint, 2.6),
+            "hop" => make_universal(ActorAction::Hop, 2.0),
+            "wave" => make_universal(ActorAction::Wave, 2.4),
+            "dash" => make_universal(ActorAction::DashSlide, 2.2),
+            "peek" => make_universal(ActorAction::PeekLook, 2.6),
+            "sit" => make_universal(ActorAction::SitRest, 3.2),
+            "signature" => PreviewSpec::AllSignature,
+            "typing_burst" => make_universal(ActorAction::Sprint, 2.2),
+            "hydrate" => make_universal(ActorAction::DrinkWater, 3.0),
+            "sylphy_glide" => {
+                PreviewSpec::ActorExclusive("builtin:sylphy".into(), ActorAction::SylphyWindGlide, 2.8)
+            }
+            "sylphy_heal" => {
+                PreviewSpec::ActorExclusive("builtin:sylphy".into(), ActorAction::SylphyHealBloom, 3.0)
+            }
+            "sylphy_barrier" => {
+                PreviewSpec::ActorExclusive("builtin:sylphy".into(), ActorAction::SylphySilentBarrier, 2.8)
+            }
+            "sylphy_blade" => {
+                PreviewSpec::ActorExclusive("builtin:sylphy".into(), ActorAction::SylphyWindBlade, 2.6)
+            }
+            "roxy_lightning" => {
+                PreviewSpec::ActorExclusive("builtin:roxy".into(), ActorAction::RoxyCumulonimbus, 3.0)
+            }
+            "roxy_icicle" => {
+                PreviewSpec::ActorExclusive("builtin:roxy".into(), ActorAction::RoxyIcicleBarrage, 2.8)
+            }
+            "roxy_circle" => {
+                PreviewSpec::ActorExclusive("builtin:roxy".into(), ActorAction::RoxyChantCircle, 3.0)
+            }
+            "roxy_blink" => {
+                PreviewSpec::ActorExclusive("builtin:roxy".into(), ActorAction::RoxyHatBlink, 2.6)
+            }
+            "rudeus_cannon" => {
+                PreviewSpec::ActorExclusive("builtin:rudeus".into(), ActorAction::RudeusStoneCannon, 2.8)
+            }
+            "rudeus_quagmire" => {
+                PreviewSpec::ActorExclusive("builtin:rudeus".into(), ActorAction::RudeusQuagmire, 3.0)
+            }
+            "rudeus_eye" => {
+                PreviewSpec::ActorExclusive("builtin:rudeus".into(), ActorAction::RudeusForesightEye, 2.6)
+            }
+            "rudeus_pillar" => {
+                PreviewSpec::ActorExclusive("builtin:rudeus".into(), ActorAction::RudeusEarthPillar, 2.8)
+            }
+            "eris_sword" => {
+                PreviewSpec::ActorExclusive("builtin:eris".into(), ActorAction::ErisSwordOfLight, 2.6)
+            }
+            "eris_maddog" => {
+                PreviewSpec::ActorExclusive("builtin:eris".into(), ActorAction::ErisMadDogCombo, 2.6)
+            }
+            "eris_touki" => {
+                PreviewSpec::ActorExclusive("builtin:eris".into(), ActorAction::ErisToukiBurst, 2.8)
+            }
+            "eris_tsundere" => {
+                PreviewSpec::ActorExclusive("builtin:eris".into(), ActorAction::ErisFierceTsundere, 2.6)
+            }
+            _ => {
+                self.clear_action_preview();
+                return;
+            }
+        };
+
+        self.preview_spec = Some(spec.clone());
+        let keys: Vec<String> = self.runtimes.keys().cloned().collect();
+        for id in keys {
+            let Some(rt) = self.runtimes.get_mut(&id) else {
+                continue;
+            };
+            if let Some((act, dur)) = preview_action_for(&spec, &id) {
+                rt.action = act;
+                rt.timer = 0.0;
+                rt.duration = dur;
+                rt.shots_fired = 0;
+                rt.event_locked = false;
+                if act == ActorAction::DrinkWater {
+                    for _ in 0..4 {
+                        self.sparks.push(Spark {
+                            x: rt.patrol_x + self.rng.range(-10.0, 10.0),
+                            y: self.rng.range(6.0, 22.0),
+                            vx: self.rng.range(-16.0, 16.0),
+                            vy: self.rng.range(-24.0, -9.0),
+                            r: self.rng.range(1.3, 2.2),
+                            life: 1.0,
+                            color: hex_color("#38bdf8"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn trigger_event(&mut self, ev: ChibiEvent) {
+        let keys: Vec<String> = self.runtimes.keys().cloned().collect();
+        for id in keys {
+            let Some(rt) = self.runtimes.get_mut(&id) else {
+                continue;
+            };
+            let (act, dur) = match ev {
+                ChibiEvent::BigJson => match id.as_str() {
+                    "builtin:roxy" => (ActorAction::RoxyChantCircle, 3.0),
+                    "builtin:rudeus" => (ActorAction::RudeusStoneCannon, 2.8),
+                    "builtin:sylphy" => (ActorAction::SylphySilentBarrier, 2.8),
+                    "builtin:eris" => (ActorAction::PeekLook, 2.4),
+                    _ => (ActorAction::Wave, 2.4),
+                },
+                ChibiEvent::StickyPinned => match id.as_str() {
+                    "builtin:eris" => (ActorAction::ErisSwordOfLight, 2.2),
+                    "builtin:sylphy" => (ActorAction::SylphyWindBlade, 2.2),
+                    _ => (ActorAction::Hop, 1.8),
+                },
+                ChibiEvent::PomodoroDone => match id.as_str() {
+                    "builtin:sylphy" => (ActorAction::SylphyHealBloom, 3.6),
+                    "builtin:eris" => (ActorAction::ErisToukiBurst, 3.0),
+                    _ => (ActorAction::Hop, 2.8),
+                },
+                ChibiEvent::HeadPat => (ActorAction::Hop, 1.8),
+                ChibiEvent::HighCpu => (ActorAction::Sprint, 2.6),
+                ChibiEvent::LateNight => match id.as_str() {
+                    "builtin:sylphy" => (ActorAction::SylphyHealBloom, 3.8),
+                    _ => (ActorAction::SitRest, 3.8),
+                },
+                ChibiEvent::TypingBurst => match id.as_str() {
+                    "builtin:sylphy" => (ActorAction::SylphyWindBlade, 2.4),
+                    "builtin:roxy" => (ActorAction::RoxyIcicleBarrage, 2.4),
+                    "builtin:rudeus" => (ActorAction::RudeusStoneCannon, 2.4),
+                    "builtin:eris" => (ActorAction::ErisMadDogCombo, 2.4),
+                    _ => (ActorAction::Sprint, 2.4),
+                },
+                ChibiEvent::DrinkWater => (ActorAction::DrinkWater, 3.6),
+            };
+            rt.action = act;
+            rt.timer = 0.0;
+            rt.duration = dur;
+            rt.shots_fired = 0;
+            rt.event_locked = true;
+
+            if matches!(
+                ev,
+                ChibiEvent::HeadPat
+                    | ChibiEvent::PomodoroDone
+                    | ChibiEvent::TypingBurst
+                    | ChibiEvent::DrinkWater
+            ) {
+                let col = match ev {
+                    ChibiEvent::HeadPat => hex_color("#fb7185"),
+                    ChibiEvent::TypingBurst => hex_color("#f59e0b"),
+                    ChibiEvent::DrinkWater => hex_color("#38bdf8"),
+                    _ => hex_color("#34d399"),
+                };
+                for _ in 0..4 {
+                    self.sparks.push(Spark {
+                        x: rt.patrol_x + self.rng.range(-10.0, 10.0),
+                        y: self.rng.range(6.0, 22.0),
+                        vx: self.rng.range(-18.0, 18.0),
+                        vy: self.rng.range(-26.0, -10.0),
+                        r: self.rng.range(1.2, 2.1),
+                        life: 1.0,
+                        color: col,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Renders a single perched chibi guardian sprite (48×48 logical px, 2× supersampled)
+    /// for floating desktop stickies, supporting ambient poses, gaze facing, head-pat hops,
+    /// and cross-sticky buddy waves with floating mini hearts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_guardian(
+        &mut self,
+        key_str: &str,
+        clock_sec: f32,
+        pose: u8,
+        happy: bool,
+        wave_buddy: bool,
+        flip: bool,
+        is_dark: bool,
+    ) -> Image {
+        let key = match key_str {
+            "roxy" => BuiltinKey::Roxy,
+            "rudeus" => BuiltinKey::Rudeus,
+            "eris" => BuiltinKey::Eris,
+            _ => BuiltinKey::Sylphy,
+        };
+        let Some(spec) = self.builtins.get(&key).cloned() else {
+            return Image::default();
+        };
+
+        let ss: f32 = 2.0;
+        let css_w: f32 = 48.0;
+        let css_h: f32 = 48.0;
+        let pw = (css_w * ss) as u32;
+        let ph = (css_h * ss) as u32;
+        let mut pixmap = match self.guardian_pixmap.take() {
+            Some(mut pm) if pm.width() == pw && pm.height() == ph => {
+                pm.fill(Color::TRANSPARENT);
+                pm
+            }
+            _ => match Pixmap::new(pw, ph) {
+                Some(pm) => pm,
+                None => return Image::default(),
+            },
+        };
+
+        let action = if happy {
+            ActorAction::Hop
+        } else if wave_buddy {
+            ActorAction::Wave
+        } else {
+            match pose % 4 {
+                1 => ActorAction::Wave,
+                2 => match key {
+                    BuiltinKey::Sylphy => ActorAction::SylphyHealBloom,
+                    BuiltinKey::Roxy => ActorAction::RoxyChantCircle,
+                    BuiltinKey::Rudeus => ActorAction::RudeusForesightEye,
+                    BuiltinKey::Eris => ActorAction::ErisToukiBurst,
+                },
+                3 => ActorAction::Run,
+                _ => ActorAction::SitRest,
+            }
+        };
+
+        let rt = ActorRuntime {
+            action,
+            timer: clock_sec % 3.0,
+            duration: 3.0,
+            phase: clock_sec * 4.5,
+            patrol_x: css_w * 0.5,
+            patrol_dir: 1.0,
+            shots_fired: 0,
+            anim_frame_idx: 0,
+            anim_accum: 0.0,
+            event_locked: false,
+        };
+
+        draw_actor(
+            &mut pixmap,
+            ss,
+            &spec,
+            &rt,
+            css_w * 0.5,
+            css_h - 2.0,
+            30.0,
+            flip,
+            true,
+            is_dark,
+            false,
+        );
+
+        if happy {
+            let pink = hex_color("#fb7185");
+            let bob = (clock_sec * 8.0).sin() * 2.0;
+            draw_mini_heart(&mut pixmap, ss, css_w * 0.5 - 12.0, 13.0 + bob, 3.0, pink);
+            draw_circle_fill(&mut pixmap, ss, css_w * 0.5 + 12.0, 12.0 - bob, 1.5, hex_color("#fbbf24"));
+        } else if wave_buddy {
+            let pink = hex_color("#fb7185");
+            let side = if flip { -11.0 } else { 11.0 };
+            let bob = (clock_sec * 6.0).sin() * 2.2;
+            draw_mini_heart(&mut pixmap, ss, css_w * 0.5 + side, 12.0 + bob, 3.3, pink);
+            draw_circle_fill(
+                &mut pixmap,
+                ss,
+                css_w * 0.5 + side * 0.65,
+                8.5 - bob * 0.6,
+                1.2,
+                hex_color("#fda4af"),
+            );
+        }
+
+        let img = pixmap_to_slint_image(&pixmap);
+        self.guardian_pixmap = Some(pixmap);
+        img
+    }
+
+    pub fn builtin_preview_from_cache(&self, key: BuiltinKey) -> Image {
+        if let Some(spec) = self.builtins.get(&key) {
+            if let ActorVisual::Puppet {
+                full: Some(sp), ..
+            } = &spec.visual
+            {
+                return pixmap_to_slint_image(&sp.pixmap);
+            }
+        }
+        Self::builtin_preview_image(key)
+    }
+
+    pub fn builtin_preview_image(key: BuiltinKey) -> Image {
+        let bytes = match key {
+            BuiltinKey::Sylphy => FULL_SYLPHY,
+            BuiltinKey::Roxy => FULL_ROXY,
+            BuiltinKey::Rudeus => FULL_RUDEUS,
+            BuiltinKey::Eris => FULL_ERIS,
+        };
+        if let Some(sp) = decode_png_sprite(bytes) {
+            pixmap_to_slint_image(&sp.pixmap)
+        } else {
+            Image::default()
+        }
+    }
+
+    pub fn sync_custom_packs(&mut self, packs: &[CustomCharacterPack]) {
+        self.custom_actors.clear();
+        for p in packs {
+            if let Some(spec) = build_custom_actor(p) {
+                self.custom_actors.insert(p.id.clone(), spec);
+            }
+        }
+    }
+
+    pub fn sync_custom_single_media(&mut self, path: Option<&str>) {
+        match path {
+            None => {
+                self.custom_single_media = None;
+            }
+            Some(p) => {
+                if self
+                    .custom_single_media
+                    .as_ref()
+                    .map(|(old, _)| old == p)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                if let Ok(bytes) = std::fs::read(p) {
+                    let frames = decode_media_frames(&bytes);
+                    if !frames.is_empty() {
+                        self.custom_single_media = Some((p.to_string(), frames));
+                        self.single_frame_idx = 0;
+                        self.single_frame_accum = 0.0;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn active_count(&self, settings: &AppSettings) -> usize {
+        if self.custom_single_media.is_some() {
+            return 1;
+        }
+        let mut n = 0usize;
+        if settings.show_builtin_characters {
+            if settings.characters.sylphy {
+                n += 1;
+            }
+            if settings.characters.roxy {
+                n += 1;
+            }
+            if settings.characters.rudeus {
+                n += 1;
+            }
+            if settings.characters.eris {
+                n += 1;
+            }
+        }
+        for id in &settings.enabled_custom_packs {
+            if self.custom_actors.contains_key(id) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    pub fn compute_logical_size(&self, settings: &AppSettings, compact: bool) -> (f32, f32) {
+        let count = self.active_count(settings);
+        if count == 0 {
+            return (0.0, 0.0);
+        }
+        if self.custom_single_media.is_some() {
+            return if compact { (64.0, 24.0) } else { (110.0, 38.0) };
+        }
+        let target_h: f32 = if compact {
+            21.0
+        } else {
+            (settings.character_scale as f32).clamp(28.0, 46.0)
+        };
+        let css_h = if compact {
+            24.0
+        } else if target_h > 40.0 {
+            58.0
+        } else if target_h > 32.0 {
+            50.0
+        } else {
+            44.0
+        };
+        let step_unit = if target_h > 40.0 {
+            48.0
+        } else if target_h > 32.0 {
+            42.0
+        } else {
+            36.0
+        };
+        let css_w = if compact {
+            (count as f32 * 25.0 + 6.0).max(28.0)
+        } else if settings.runway_width_mode == RunwayWidthMode::Custom {
+            (settings.runway_custom_width as f32).clamp(140.0, 520.0)
+        } else if settings.run_mode == RunMode::Patrol {
+            (count as f32 * (step_unit + 4.0) + 28.0).max(160.0)
+        } else {
+            (count as f32 * step_unit + 12.0).max(44.0)
+        };
+        (css_w, css_h)
+    }
+
+    fn collect_actors(&self, settings: &AppSettings) -> Vec<ActorSpec> {
+        let mut out = Vec::new();
+        if settings.show_builtin_characters {
+            for (enabled, key) in [
+                (settings.characters.sylphy, BuiltinKey::Sylphy),
+                (settings.characters.roxy, BuiltinKey::Roxy),
+                (settings.characters.rudeus, BuiltinKey::Rudeus),
+                (settings.characters.eris, BuiltinKey::Eris),
+            ] {
+                if enabled {
+                    if let Some(s) = self.builtins.get(&key) {
+                        out.push(s.clone());
+                    }
+                }
+            }
+        }
+        for id in &settings.enabled_custom_packs {
+            if let Some(s) = self.custom_actors.get(id) {
+                out.push(s.clone());
+            }
+        }
+        out
+    }
+
+    /// Advances simulation by `dt` seconds and renders a 2× supersampled crisp `slint::Image`.
+    pub fn step_and_render(
+        &mut self,
+        dt: f32,
+        settings: &AppSettings,
+        cpu_pct: f32,
+        is_dark: bool,
+        compact: bool,
+    ) -> (Image, f32, f32) {
+        let dt = dt.clamp(0.0, 0.05);
+        let (css_w, css_h) = self.compute_logical_size(settings, compact);
+        if css_w <= 1.0 || css_h <= 1.0 {
+            return (Image::default(), 0.0, 0.0);
+        }
+
+        // Single custom GIF/WebP override
+        if let Some((_, ref frames)) = self.custom_single_media {
+            if frames.len() > 1 && settings.fx.run_anim {
+                self.single_frame_accum += dt;
+                let cur_delay = frames[self.single_frame_idx].delay_sec.max(0.02);
+                if self.single_frame_accum >= cur_delay {
+                    self.single_frame_accum -= cur_delay;
+                    self.single_frame_idx = (self.single_frame_idx + 1) % frames.len();
+                }
+            }
+            let frame = &frames[self.single_frame_idx % frames.len()];
+            return (pixmap_to_slint_image(&frame.pixmap), css_w, css_h);
+        }
+
+        let actors = self.collect_actors(settings);
+        if actors.is_empty() {
+            return (Image::default(), 0.0, 0.0);
+        }
+
+        // 2× supersampling with reusable Pixmap (zero per-frame heap churn!)
+        let ss: f32 = 2.0;
+        let pw = (css_w * ss).round().max(2.0) as u32;
+        let ph = (css_h * ss).round().max(2.0) as u32;
+        let mut pixmap = match self.scratch_pixmap.take() {
+            Some(mut pm) if pm.width() == pw && pm.height() == ph => {
+                pm.fill(Color::TRANSPARENT);
+                pm
+            }
+            _ => match Pixmap::new(pw, ph) {
+                Some(pm) => pm,
+                None => return (Image::default(), css_w, css_h),
+            },
+        };
+
+        let cpu_boost = if settings.cpu_reactive_speed {
+            (cpu_pct / 100.0) * 4.2
+        } else {
+            0.0
+        };
+        let typing_boost = if settings.typing_rhythm_enabled {
+            self.typing_intensity * 4.8
+        } else {
+            0.0
+        };
+        let eff_speed = (settings.run_speed as f32 + cpu_boost + typing_boost).min(12.0);
+        if settings.fx.run_anim {
+            self.global_clock += dt * (2.6 + eff_speed * 0.72);
+        }
+
+        let target_char_h: f32 = if compact {
+            21.0
+        } else {
+            (settings.character_scale as f32).clamp(28.0, 46.0)
+        };
+        let step_unit = if target_char_h > 40.0 {
+            48.0
+        } else if target_char_h > 32.0 {
+            42.0
+        } else {
+            36.0
+        };
+        let spacing = if compact { 25.0 } else { step_unit };
+        let squad_span = (actors.len().saturating_sub(1) as f32) * spacing;
+        let max_patrol_x = (css_w - 22.0 - squad_span).max(20.0);
+
+        if settings.fx.run_anim
+            && !compact
+            && settings.run_mode == RunMode::Patrol
+            && settings.showcase_mode == ShowcaseMode::Run
+        {
+            self.squad_patrol_x += self.squad_patrol_dir * (20.0 + eff_speed * 8.0) * dt;
+            if self.squad_patrol_x >= max_patrol_x {
+                self.squad_patrol_x = max_patrol_x;
+                self.squad_patrol_dir = -1.0;
+            } else if self.squad_patrol_x <= 20.0 {
+                self.squad_patrol_x = 20.0;
+                self.squad_patrol_dir = 1.0;
+            }
+        }
+
+        let bottom_y = css_h - if compact { 1.5 } else { 3.0 };
+
+        // Subtle runway track line (kept clean so character skills & Eris's Crimson Touki never clash!)
+        if !compact {
+            let line_col = if is_dark {
+                Color::from_rgba8(255, 255, 255, 28)
+            } else {
+                Color::from_rgba8(0, 0, 0, 22)
+            };
+            draw_line(&mut pixmap, ss, 6.0, bottom_y + 0.6, css_w - 6.0, bottom_y + 0.6, 0.9, line_col);
+        }
+
+        let total = actors.len();
+        let active_mode = if compact {
+            ShowcaseMode::Run
+        } else {
+            settings.showcase_mode
+        };
+
+        for (idx, spec) in actors.iter().enumerate() {
+            // Ensure runtime exists
+            if !self.runtimes.contains_key(&spec.id) {
+                let start_act = initial_action_for(spec.style);
+                let px = 22.0 + ((css_w - 44.0).max(10.0) * (idx as f32 + 0.5)) / total.max(1) as f32;
+                self.runtimes.insert(
+                    spec.id.clone(),
+                    ActorRuntime {
+                        action: start_act,
+                        timer: self.rng.range(0.0, 0.6),
+                        duration: self.rng.range(2.4, 3.8),
+                        phase: idx as f32 * 1.15,
+                        patrol_x: px,
+                        patrol_dir: if idx % 2 == 0 { 1.0 } else { -1.0 },
+                        shots_fired: 0,
+                        anim_frame_idx: 0,
+                        anim_accum: 0.0,
+                        event_locked: false,
+                    },
+                );
+            }
+
+            let preview_override = if !compact {
+                self.preview_spec
+                    .as_ref()
+                    .and_then(|p| preview_action_for(p, &spec.id))
+            } else {
+                None
+            };
+            let is_hydrate_preview = !compact
+                && preview_override
+                    .map(|(a, _)| a == ActorAction::DrinkWater)
+                    .unwrap_or(false);
+            let rt = self.runtimes.get_mut(&spec.id).unwrap();
+
+            // Advance runtime state machine
+            if settings.fx.run_anim {
+                rt.timer += dt;
+                if let Some((p_act, p_dur)) = preview_override {
+                    if rt.action != p_act {
+                        rt.action = p_act;
+                        rt.timer = 0.0;
+                        rt.duration = p_dur;
+                        rt.shots_fired = 0;
+                    } else if rt.timer >= rt.duration {
+                        rt.timer = 0.0;
+                        rt.duration = p_dur;
+                        rt.shots_fired = 0;
+                        if is_hydrate_preview {
+                            for _ in 0..3 {
+                                self.sparks.push(Spark {
+                                    x: rt.patrol_x + self.rng.range(-10.0, 10.0),
+                                    y: self.rng.range(6.0, 22.0),
+                                    vx: self.rng.range(-14.0, 14.0),
+                                    vy: self.rng.range(-22.0, -8.0),
+                                    r: self.rng.range(1.2, 2.0),
+                                    life: 1.0,
+                                    color: hex_color("#38bdf8"),
+                                });
+                            }
+                        }
+                    }
+                } else if rt.event_locked {
+                    if rt.timer >= rt.duration {
+                        rt.event_locked = false;
+                    }
+                } else if !compact
+                    && settings.typing_rhythm_enabled
+                    && self.typing_intensity >= 0.42
+                    && matches!(
+                        rt.action,
+                        ActorAction::Run
+                            | ActorAction::Wave
+                            | ActorAction::SitRest
+                            | ActorAction::PeekLook
+                    )
+                {
+                    rt.action = ActorAction::Sprint;
+                    rt.timer = 0.0;
+                    rt.duration = 1.6;
+                    rt.shots_fired = 0;
+                } else if active_mode == ShowcaseMode::Random {
+                    if rt.timer >= rt.duration {
+                        let (next_act, next_dur) = pick_next_action(spec.style, rt.action, &mut self.rng);
+                        rt.action = next_act;
+                        rt.timer = 0.0;
+                        rt.duration = next_dur;
+                        rt.shots_fired = 0;
+                    }
+                } else if active_mode == ShowcaseMode::Idle {
+                    rt.action = ActorAction::Wave;
+                } else {
+                    rt.action = ActorAction::Run;
+                }
+
+                if !compact
+                    && settings.fx.particles
+                    && settings.typing_rhythm_enabled
+                    && self.typing_intensity >= 0.35
+                    && matches!(rt.action, ActorAction::Sprint | ActorAction::Run)
+                    && self.rng.f32() < dt * 7.5 * self.typing_intensity
+                {
+                    self.sparks.push(Spark {
+                        x: rt.patrol_x - rt.patrol_dir * 6.0 + self.rng.range(-3.0, 3.0),
+                        y: bottom_y - self.rng.range(2.0, 8.0),
+                        vx: -rt.patrol_dir * self.rng.range(10.0, 24.0),
+                        vy: self.rng.range(-14.0, -4.0),
+                        r: self.rng.range(1.0, 1.7),
+                        life: 0.75,
+                        color: spec.glow,
+                    });
+                }
+
+                let phase_mult = match rt.action {
+                    ActorAction::Sprint => 1.65,
+                    ActorAction::ErisMadDogCombo => 1.5,
+                    ActorAction::Hop | ActorAction::RudeusEarthPillar => 1.2,
+                    ActorAction::Run => 1.0,
+                    _ => 0.45,
+                };
+                rt.phase += dt * (4.6 + eff_speed * 0.92) * phase_mult;
+
+                // Animated GIF/WebP frame advancement
+                if let ActorVisual::Animated { frames } = &spec.visual {
+                    if frames.len() > 1 {
+                        rt.anim_accum += dt;
+                        let delay = frames[rt.anim_frame_idx % frames.len()].delay_sec.max(0.02);
+                        if rt.anim_accum >= delay {
+                            rt.anim_accum -= delay;
+                            rt.anim_frame_idx = (rt.anim_frame_idx + 1) % frames.len();
+                        }
+                    }
+                }
+
+                // Free patrol movement (pause walking when attentively watching a dragged file/clip!)
+                let attentive_drag = !compact && self.gaze_target.map(|(_, _, att)| att).unwrap_or(false);
+                if !attentive_drag && !compact && settings.run_mode == RunMode::Patrol && active_mode == ShowcaseMode::Random {
+                    let progress = (rt.timer / rt.duration.max(0.1)).clamp(0.0, 1.0);
+                    let move_spd = match rt.action {
+                        ActorAction::Run => 24.0 + eff_speed * 6.0,
+                        ActorAction::Sprint => 44.0 + eff_speed * 9.5,
+                        ActorAction::SylphyWindGlide => 30.0 + eff_speed * 5.0,
+                        ActorAction::Hop => 14.0 + eff_speed * 3.0,
+                        ActorAction::DashSlide => {
+                            if progress < 0.45 {
+                                46.0 + eff_speed * 7.5
+                            } else {
+                                (1.0 - (progress - 0.45) / 0.55) * 18.0
+                            }
+                        }
+                        ActorAction::ErisSwordOfLight => {
+                            if (0.44..=0.58).contains(&progress) {
+                                165.0 // Supersonic Sword of Light dash!
+                            } else {
+                                0.0
+                            }
+                        }
+                        ActorAction::ErisMadDogCombo => {
+                            if (0.72..=0.86).contains(&progress) {
+                                68.0
+                            } else if (0.08..=0.22).contains(&progress) || (0.40..=0.54).contains(&progress) {
+                                28.0
+                            } else {
+                                0.0
+                            }
+                        }
+                        _ => 0.0,
+                    };
+                    if move_spd > 0.0 {
+                        rt.patrol_x += rt.patrol_dir * move_spd * dt;
+                        let min_x = 18.0;
+                        let max_x = (css_w - 18.0).max(22.0);
+                        if rt.patrol_x >= max_x {
+                            rt.patrol_x = max_x;
+                            rt.patrol_dir = -1.0;
+                        } else if rt.patrol_x <= min_x {
+                            rt.patrol_x = min_x;
+                            rt.patrol_dir = 1.0;
+                        }
+                    }
+                }
+            }
+
+            // Compute horizontal position & facing (with live cursor gaze tracking & smart preview facing!)
+            let (cx, mut flip) = if compact || settings.run_mode == RunMode::Treadmill {
+                let slot = (css_w - 16.0) / total.max(1) as f32;
+                let x = 8.0 + slot * (idx as f32 + 0.5);
+                (x, false)
+            } else if active_mode == ShowcaseMode::Random {
+                (rt.patrol_x.clamp(18.0, (css_w - 18.0).max(20.0)), rt.patrol_dir < 0.0)
+            } else {
+                let x = self.squad_patrol_x + idx as f32 * spacing;
+                (x, self.squad_patrol_dir < 0.0)
+            };
+
+            if !compact
+                && (preview_override.is_some()
+                    || matches!(
+                        rt.action,
+                        ActorAction::ErisMadDogCombo | ActorAction::ErisSwordOfLight
+                    ))
+            {
+                if cx > css_w * 0.62 {
+                    flip = true;
+                } else if cx < css_w * 0.38 {
+                    flip = false;
+                }
+            }
+
+            let mut draw_rt_override: Option<ActorRuntime> = None;
+            if !compact && preview_override.is_none() {
+                if let Some((gx, gy, attentive)) = self.gaze_target {
+                    let dx = gx - cx;
+                    let deadband = if attentive { 5.0 } else { 10.0 };
+                    let can_override_facing = attentive
+                        || (gy < 175.0
+                            && !matches!(
+                                rt.action,
+                                ActorAction::ErisSwordOfLight | ActorAction::ErisMadDogCombo
+                            ));
+                    if can_override_facing && dx.abs() > deadband {
+                        flip = dx < 0.0;
+                    }
+                    if attentive {
+                        let mut watch_rt = rt.clone();
+                        watch_rt.action = ActorAction::Wave;
+                        watch_rt.timer = (self.global_clock * 0.65) % 2.4;
+                        watch_rt.duration = 2.4;
+                        draw_rt_override = Some(watch_rt);
+                    }
+                }
+            }
+
+            let progress = (rt.timer / rt.duration.max(0.1)).clamp(0.0, 1.0);
+            let dir_sign = if flip { -1.0 } else { 1.0 };
+
+            // Spawn canonical projectiles!
+            if !compact && settings.fx.run_anim {
+                match rt.action {
+                    ActorAction::SylphyWindBlade => {
+                        let wants = if progress > 0.68 {
+                            3
+                        } else if progress > 0.44 {
+                            2
+                        } else if progress > 0.20 {
+                            1
+                        } else {
+                            0
+                        };
+                        if rt.shots_fired < wants {
+                            rt.shots_fired = wants;
+                            let y_off = (wants as f32 - 2.0) * 3.0;
+                            self.projectiles.push(Projectile {
+                                x: cx + dir_sign * 14.0,
+                                y: bottom_y - target_char_h * 0.52 + y_off,
+                                vx: dir_sign * 120.0,
+                                vy: 0.0,
+                                r: 5.8,
+                                life: 1.0,
+                                age: 0.0,
+                                color: hex_color("#34d399"),
+                                kind: ProjKind::WindBlade,
+                            });
+                        }
+                    }
+                    ActorAction::RoxyIcicleBarrage => {
+                        let wants = if progress > 0.74 {
+                            5
+                        } else if progress > 0.60 {
+                            4
+                        } else if progress > 0.46 {
+                            3
+                        } else if progress > 0.32 {
+                            2
+                        } else if progress > 0.18 {
+                            1
+                        } else {
+                            0
+                        };
+                        if rt.shots_fired < wants {
+                            rt.shots_fired = wants;
+                            let y_off = ((wants as f32 - 3.0) * 2.8).clamp(-6.5, 6.5);
+                            self.projectiles.push(Projectile {
+                                x: cx + dir_sign * 14.0,
+                                y: bottom_y - target_char_h * 0.56 + y_off,
+                                vx: dir_sign * 136.0,
+                                vy: (wants as f32 - 3.0) * 2.5,
+                                r: 5.0,
+                                life: 1.0,
+                                age: 0.0,
+                                color: hex_color("#38bdf8"),
+                                kind: ProjKind::Icicle,
+                            });
+                        }
+                    }
+                    ActorAction::RudeusStoneCannon => {
+                        if progress > 0.42 && rt.shots_fired == 0 {
+                            rt.shots_fired = 1;
+                            self.projectiles.push(Projectile {
+                                x: cx + dir_sign * 15.0,
+                                y: bottom_y - target_char_h * 0.50,
+                                vx: dir_sign * 165.0, // Rifled sniper stone drill!
+                                vy: 0.0,
+                                r: 5.4,
+                                life: 1.0,
+                                age: 0.0,
+                                color: hex_color("#b47b44"),
+                                kind: ProjKind::StoneCannon,
+                            });
+                            for _ in 0..6 {
+                                self.sparks.push(Spark {
+                                    x: cx + dir_sign * 14.0,
+                                    y: bottom_y - target_char_h * 0.50 + self.rng.range(-4.0, 4.0),
+                                    vx: dir_sign * self.rng.range(24.0, 62.0),
+                                    vy: self.rng.range(-26.0, 14.0),
+                                    r: self.rng.range(1.1, 2.0),
+                                    life: 0.85,
+                                    color: hex_color("#f59e0b"),
+                                });
+                            }
+                        }
+                    }
+                    ActorAction::ErisMadDogCombo => {
+                        let wants = if progress > 0.72 {
+                            3
+                        } else if progress > 0.40 {
+                            2
+                        } else if progress > 0.09 {
+                            1
+                        } else {
+                            0
+                        };
+                        if rt.shots_fired < wants {
+                            rt.shots_fired = wants;
+                            let burst_n = if wants == 3 { 8 } else { 5 };
+                            for k in 0..burst_n {
+                                let col = if k % 3 == 0 {
+                                    hex_color("#fef08a")
+                                } else if k % 2 == 0 {
+                                    hex_color("#ef4444")
+                                } else {
+                                    hex_color("#fb923c")
+                                };
+                                self.sparks.push(Spark {
+                                    x: cx + dir_sign * (10.0 + wants as f32 * 2.5),
+                                    y: bottom_y - target_char_h * 0.48 + self.rng.range(-6.0, 6.0),
+                                    vx: dir_sign * self.rng.range(24.0, 74.0),
+                                    vy: self.rng.range(-34.0, 18.0),
+                                    r: self.rng.range(1.0, 2.0),
+                                    life: 0.78,
+                                    color: col,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // Render this character + their lore-accurate FX!
+            let active_rt = draw_rt_override.as_ref().unwrap_or(rt);
+            draw_actor(
+                &mut pixmap,
+                ss,
+                spec,
+                active_rt,
+                cx,
+                bottom_y,
+                target_char_h,
+                flip,
+                settings.fx.run_anim,
+                is_dark,
+                compact,
+            );
+            if draw_rt_override.is_some() {
+                let bob = (self.global_clock * 2.4 + idx as f32).sin() * 1.4;
+                draw_circle_fill(
+                    &mut pixmap,
+                    ss,
+                    cx + dir_sign * 9.0,
+                    (bottom_y - target_char_h + 4.0 + bob).max(3.0),
+                    1.6,
+                    hex_color("#fbbf24"),
+                );
+            }
+
+            // Spawn subtle footstep / battle / aura sparks
+            if !compact && settings.fx.run_anim && settings.fx.particles && self.sparks.len() < 28 {
+                let (should_spark, spark_col, sx, sy, vx, vy) = match rt.action {
+                    ActorAction::Run | ActorAction::Sprint
+                        if rt.phase.cos().abs() > 0.94 && self.rng.f32() < 0.24 =>
+                    {
+                        (true, spec.glow, cx - dir_sign * 6.0, bottom_y - 2.0, -dir_sign * 18.0, -10.0)
+                    }
+                    ActorAction::DashSlide if progress > 0.42 && self.rng.f32() < 0.38 => {
+                        let dust = if is_dark { hex_color("#cbd5e1") } else { hex_color("#94a3b8") };
+                        (true, dust, cx + dir_sign * 5.0, bottom_y - 1.5, dir_sign * 12.0, -14.0)
+                    }
+                    ActorAction::ErisMadDogCombo | ActorAction::ErisSwordOfLight
+                        if self.rng.f32() < 0.35 =>
+                    {
+                        (
+                            true,
+                            hex_color("#fb7185"),
+                            cx + dir_sign * self.rng.range(4.0, 14.0),
+                            bottom_y - target_char_h * self.rng.range(0.25, 0.78),
+                            dir_sign * self.rng.range(10.0, 35.0),
+                            self.rng.range(-22.0, 8.0),
+                        )
+                    }
+                    ActorAction::SylphyHealBloom if self.rng.f32() < 0.32 => (
+                        true,
+                        hex_color("#6ee7b7"),
+                        cx + self.rng.range(-10.0, 10.0),
+                        bottom_y - self.rng.range(2.0, target_char_h * 0.4),
+                        self.rng.range(-4.0, 4.0),
+                        -18.0,
+                    ),
+                    _ => (false, spec.glow, 0.0, 0.0, 0.0, 0.0),
+                };
+                if should_spark {
+                    self.sparks.push(Spark {
+                        x: sx,
+                        y: sy,
+                        vx,
+                        vy,
+                        r: self.rng.range(1.0, 1.7),
+                        life: 1.0,
+                        color: spark_col,
+                    });
+                }
+            }
+        }
+
+        // Update & draw canonical projectiles (Wind Blades, Icicles, Stone Cannon + Mach rings)
+        let mut i = self.projectiles.len();
+        while i > 0 {
+            i -= 1;
+            let pr = &mut self.projectiles[i];
+            pr.x += pr.vx * dt;
+            pr.y += pr.vy * dt;
+            pr.age += dt;
+            pr.life -= dt * 1.15;
+            if pr.life <= 0.0 || pr.x < 4.0 || pr.x > css_w - 4.0 {
+                self.projectiles.remove(i);
+                continue;
+            }
+            let alpha = (pr.life * 1.35).min(1.0);
+            let dir = if pr.vx >= 0.0 { 1.0 } else { -1.0 };
+            match pr.kind {
+                ProjKind::WindBlade => {
+                    // Crisp razor-tapered emerald-white crescent wind blade + slipstream wake
+                    draw_tapered_lance(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 12.0,
+                        pr.y,
+                        pr.x + dir * 2.0,
+                        pr.y,
+                        1.4,
+                        with_alpha(hex_color("#6ee7b7"), alpha * 0.55),
+                    );
+                    draw_tapered_crescent(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 4.2,
+                        pr.y - pr.r * 1.25,
+                        pr.x + dir * 6.5,
+                        pr.y,
+                        pr.x + dir * 2.2,
+                        pr.y,
+                        pr.x - dir * 4.2,
+                        pr.y + pr.r * 1.25,
+                        with_alpha(pr.color, alpha * 0.94),
+                    );
+                    draw_tapered_crescent(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 2.5,
+                        pr.y - pr.r * 0.92,
+                        pr.x + dir * 6.0,
+                        pr.y,
+                        pr.x + dir * 3.8,
+                        pr.y,
+                        pr.x - dir * 2.5,
+                        pr.y + pr.r * 0.92,
+                        with_alpha(Color::WHITE, alpha * 0.95),
+                    );
+                }
+                ProjKind::Icicle => {
+                    // Faceted crystalline ice lance + frosty slipstream wake
+                    draw_tapered_lance(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 13.0,
+                        pr.y,
+                        pr.x - dir * 2.0,
+                        pr.y,
+                        1.3,
+                        with_alpha(hex_color("#bae6fd"), alpha * 0.65),
+                    );
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(pr.x + dir * 8.2, pr.y);
+                    pb.line_to(pr.x - dir * 0.8, pr.y - 2.9);
+                    pb.line_to(pr.x - dir * 6.5, pr.y);
+                    pb.line_to(pr.x - dir * 0.8, pr.y + 2.9);
+                    pb.close();
+                    fill_path(&mut pixmap, ss, &pb, with_alpha(pr.color, alpha * 0.94));
+                    stroke_path(&mut pixmap, ss, &pb, 0.95, with_alpha(Color::WHITE, alpha * 0.95));
+                    draw_line(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 3.8,
+                        pr.y,
+                        pr.x + dir * 6.2,
+                        pr.y,
+                        0.9,
+                        with_alpha(Color::WHITE, alpha * 0.95),
+                    );
+                }
+                ProjKind::StoneCannon => {
+                    // Rifled high-velocity conical Stone Cannon + double white-gold Mach cones!
+                    draw_tapered_lance(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 19.0,
+                        pr.y,
+                        pr.x,
+                        pr.y,
+                        2.5,
+                        with_alpha(hex_color("#fbbf24"), alpha * 0.55),
+                    );
+                    for (off, rad_m, op) in [(4.5, 1.25, 0.85), (9.5, 1.65, 0.52)] {
+                        draw_ellipse_stroke(
+                            &mut pixmap,
+                            ss,
+                            pr.x - dir * off,
+                            pr.y,
+                            1.8,
+                            pr.r * rad_m,
+                            1.15,
+                            with_alpha(Color::WHITE, alpha * op),
+                        );
+                    }
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(pr.x + dir * (pr.r * 1.65), pr.y);
+                    pb.line_to(pr.x - dir * (pr.r * 0.55), pr.y - pr.r * 0.85);
+                    pb.line_to(pr.x - dir * (pr.r * 1.15), pr.y);
+                    pb.line_to(pr.x - dir * (pr.r * 0.55), pr.y + pr.r * 0.85);
+                    pb.close();
+                    fill_path(&mut pixmap, ss, &pb, with_alpha(hex_color("#785233"), alpha));
+                    stroke_path(&mut pixmap, ss, &pb, 1.1, with_alpha(hex_color("#f59e0b"), alpha * 0.95));
+                    draw_line(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * (pr.r * 0.4),
+                        pr.y - pr.r * 0.28,
+                        pr.x + dir * (pr.r * 1.1),
+                        pr.y,
+                        1.0,
+                        with_alpha(hex_color("#fde68a"), alpha * 0.9),
+                    );
+                }
+            }
+        }
+
+        // Update & draw sparks
+        let mut j = self.sparks.len();
+        while j > 0 {
+            j -= 1;
+            let sp = &mut self.sparks[j];
+            sp.x += sp.vx * dt;
+            sp.y += sp.vy * dt;
+            sp.life -= dt * 2.2;
+            if sp.life <= 0.0 {
+                self.sparks.remove(j);
+                continue;
+            }
+            draw_circle_fill(&mut pixmap, ss, sp.x, sp.y, sp.r, with_alpha(sp.color, sp.life * 0.8));
+        }
+
+        let img = pixmap_to_slint_image(&pixmap);
+        self.scratch_pixmap = Some(pixmap);
+        (img, css_w, css_h)
+    }
+}
+
+fn preview_action_for(spec: &PreviewSpec, actor_id: &str) -> Option<(ActorAction, f32)> {
+    match spec {
+        PreviewSpec::AllAction(act, dur) => Some((*act, *dur)),
+        PreviewSpec::AllSignature => Some(match actor_id {
+            "builtin:sylphy" => (ActorAction::SylphyHealBloom, 3.0),
+            "builtin:roxy" => (ActorAction::RoxyCumulonimbus, 3.0),
+            "builtin:rudeus" => (ActorAction::RudeusStoneCannon, 2.8),
+            "builtin:eris" => (ActorAction::ErisSwordOfLight, 2.6),
+            _ => (ActorAction::Sprint, 2.6),
+        }),
+        PreviewSpec::ActorExclusive(target_id, act, dur) => {
+            if actor_id == target_id {
+                Some((*act, *dur))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn initial_action_for(style: LoreStyle) -> ActorAction {
+    match style {
+        LoreStyle::Sylphy => ActorAction::SylphyWindGlide,
+        LoreStyle::Roxy => ActorAction::RoxyCumulonimbus,
+        LoreStyle::Rudeus => ActorAction::RudeusStoneCannon,
+        LoreStyle::Eris => ActorAction::ErisSwordOfLight,
+        LoreStyle::GenericSword => ActorAction::ErisMadDogCombo,
+        LoreStyle::GenericMage => ActorAction::RoxyChantCircle,
+        LoreStyle::GenericGeneral => ActorAction::Run,
+    }
+}
+
+fn pick_next_action(style: LoreStyle, prev: ActorAction, rng: &mut Rng) -> (ActorAction, f32) {
+    let mut pool: Vec<(ActorAction, f32, f32, f32)> = vec![
+        (ActorAction::Run, 16.0, 2.4, 3.8),
+        (ActorAction::Sprint, 7.0, 1.6, 2.5),
+        (ActorAction::Hop, 7.0, 1.6, 2.4),
+        (ActorAction::Wave, 6.0, 2.0, 3.0),
+        (ActorAction::PeekLook, 6.0, 2.0, 3.0),
+        (ActorAction::DashSlide, 5.0, 1.5, 2.1),
+        (ActorAction::SitRest, 4.0, 2.4, 3.6),
+    ];
+
+    match style {
+        LoreStyle::Sylphy => {
+            pool.extend_from_slice(&[
+                (ActorAction::SylphyWindGlide, 16.0, 2.4, 3.5),
+                (ActorAction::SylphyHealBloom, 14.0, 2.4, 3.4),
+                (ActorAction::SylphySilentBarrier, 14.0, 2.4, 3.4),
+                (ActorAction::SylphyWindBlade, 15.0, 2.0, 2.8),
+            ]);
+        }
+        LoreStyle::Roxy => {
+            pool.extend_from_slice(&[
+                (ActorAction::RoxyCumulonimbus, 18.0, 2.8, 3.8),
+                (ActorAction::RoxyIcicleBarrage, 16.0, 2.2, 3.0),
+                (ActorAction::RoxyChantCircle, 14.0, 2.6, 3.6),
+                (ActorAction::RoxyHatBlink, 12.0, 2.2, 3.2),
+            ]);
+        }
+        LoreStyle::Rudeus => {
+            pool.extend_from_slice(&[
+                (ActorAction::RudeusStoneCannon, 18.0, 2.0, 2.8),
+                (ActorAction::RudeusQuagmire, 15.0, 2.5, 3.5),
+                (ActorAction::RudeusForesightEye, 15.0, 2.0, 2.8),
+                (ActorAction::RudeusEarthPillar, 13.0, 2.0, 2.8),
+            ]);
+        }
+        LoreStyle::Eris => {
+            pool.extend_from_slice(&[
+                (ActorAction::ErisSwordOfLight, 19.0, 1.9, 2.6),
+                (ActorAction::ErisMadDogCombo, 17.0, 2.0, 2.8),
+                (ActorAction::ErisToukiBurst, 14.0, 2.2, 3.0),
+                (ActorAction::ErisFierceTsundere, 12.0, 1.8, 2.5),
+            ]);
+        }
+        LoreStyle::GenericSword => {
+            pool.extend_from_slice(&[
+                (ActorAction::ErisSwordOfLight, 16.0, 1.9, 2.6),
+                (ActorAction::ErisMadDogCombo, 16.0, 2.0, 2.8),
+                (ActorAction::ErisToukiBurst, 13.0, 2.2, 3.0),
+            ]);
+        }
+        LoreStyle::GenericMage => {
+            pool.extend_from_slice(&[
+                (ActorAction::RoxyChantCircle, 16.0, 2.5, 3.5),
+                (ActorAction::SylphyWindGlide, 14.0, 2.4, 3.4),
+                (ActorAction::RoxyIcicleBarrage, 14.0, 2.2, 3.0),
+            ]);
+        }
+        LoreStyle::GenericGeneral => {}
+    }
+
+    let total_w: f32 = pool
+        .iter()
+        .map(|(a, w, _, _)| if *a == prev { w * 0.2 } else { *w })
+        .sum();
+    let mut r = rng.f32() * total_w;
+    for (act, w, min_d, max_d) in &pool {
+        let ew = if *act == prev { w * 0.2 } else { *w };
+        r -= ew;
+        if r <= 0.0 {
+            return (*act, rng.range(*min_d, *max_d));
+        }
+    }
+    (ActorAction::Run, 3.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_actor(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    spec: &ActorSpec,
+    rt: &ActorRuntime,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    flip: bool,
+    anim_on: bool,
+    is_dark: bool,
+    compact: bool,
+) {
+    let scale = draw_h / 31.0;
+    let progress = (rt.timer / rt.duration.max(0.1)).clamp(0.0, 1.0);
+    let action = rt.action;
+
+    let mut jump_y: f32 = 0.0;
+    let mut squat_drop: f32 = 0.0;
+    let mut lunge_x: f32 = 0.0;
+    let mut scale_x: f32 = 1.0;
+    let mut scale_y: f32 = 1.0;
+    let mut lean: f32 = 0.0;
+    let mut far_hip: f32 = -0.10;
+    let mut far_knee: f32 = 0.06;
+    let mut near_hip: f32 = 0.12;
+    let mut near_knee: f32 = 0.06;
+    let mut look_flip_override: Option<bool> = None;
+    let mut pillar_h: f32 = 0.0;
+
+    if anim_on {
+        match action {
+            ActorAction::Run => {
+                let s = rt.phase.sin();
+                let s2 = (rt.phase + std::f32::consts::PI).sin();
+                jump_y = (rt.phase * 2.0).sin().abs() * 2.1 * scale;
+                lean = s * 0.035;
+                far_hip = s2 * 0.72;
+                far_knee = (-s2).max(0.0) * 0.74 + 0.12;
+                near_hip = s * 0.72;
+                near_knee = (-s).max(0.0) * 0.74 + 0.12;
+            }
+            ActorAction::Sprint => {
+                let s = rt.phase.sin();
+                let s2 = (rt.phase + std::f32::consts::PI).sin();
+                jump_y = (rt.phase * 2.0).sin().abs() * 3.0 * scale;
+                lean = 0.06 + s * 0.04;
+                scale_x = 1.04;
+                scale_y = 0.96;
+                far_hip = s2 * 0.92;
+                far_knee = (-s2).max(0.0) * 0.92 + 0.18;
+                near_hip = s * 0.92;
+                near_knee = (-s).max(0.0) * 0.92 + 0.18;
+            }
+            ActorAction::Hop => {
+                let cyc = (progress * 2.0).fract();
+                if cyc < 0.20 {
+                    let k = cyc / 0.20;
+                    scale_y = 1.0 - 0.14 * k;
+                    scale_x = 1.0 + 0.12 * k;
+                    squat_drop = 2.0 * k * scale;
+                    far_hip = -0.35 * k;
+                    far_knee = 0.72 * k;
+                    near_hip = 0.35 * k;
+                    near_knee = 0.72 * k;
+                } else if cyc < 0.80 {
+                    let u = (cyc - 0.20) / 0.60;
+                    let arc = 4.0 * u * (1.0 - u);
+                    jump_y = arc * 8.4 * scale;
+                    scale_y = 1.0 + 0.08 * arc;
+                    scale_x = 1.0 - 0.06 * arc;
+                    far_hip = -0.45 * arc;
+                    far_knee = 0.85 * arc;
+                    near_hip = 0.50 * arc;
+                    near_knee = 0.85 * arc;
+                } else {
+                    let k = 1.0 - (cyc - 0.80) / 0.20;
+                    scale_y = 1.0 - 0.10 * k;
+                    scale_x = 1.0 + 0.09 * k;
+                }
+            }
+            ActorAction::PeekLook => {
+                let look_left = (0.28..0.70).contains(&progress);
+                look_flip_override = Some(if look_left { !flip } else { flip });
+                let crouch = (progress * std::f32::consts::PI).sin();
+                squat_drop = 1.6 * crouch * scale;
+                lean = 0.07 * crouch + (rt.timer * 4.0).sin() * 0.04;
+                scale_y = 1.0 - 0.03 * crouch;
+                far_hip = -0.14;
+                far_knee = 0.22;
+                near_hip = 0.14;
+                near_knee = 0.22;
+            }
+            ActorAction::DashSlide => {
+                if progress < 0.38 {
+                    let u = progress / 0.38;
+                    let s = rt.phase.sin();
+                    let s2 = (rt.phase + std::f32::consts::PI).sin();
+                    jump_y = (rt.phase * 2.0).sin().abs() * 2.4 * scale;
+                    lunge_x = -2.5 * (1.0 - u) * scale + 3.5 * u * scale;
+                    lean = 0.12;
+                    scale_x = 1.06;
+                    scale_y = 0.94;
+                    far_hip = s2 * 0.95;
+                    far_knee = 0.55;
+                    near_hip = s * 0.95;
+                    near_knee = 0.55;
+                } else {
+                    let k = ((progress - 0.38) / 0.62).min(1.0);
+                    let slide = (1.0 - (k * 0.9).powi(2)).max(0.0);
+                    lunge_x = (3.5 + (1.0 - (1.0 - k).powi(2)) * 6.5) * scale * (1.0 - (k - 0.72).max(0.0) / 0.28);
+                    lean = -0.34 * slide;
+                    squat_drop = 3.6 * slide * scale;
+                    scale_y = 1.0 - 0.10 * slide;
+                    scale_x = 1.0 + 0.12 * slide;
+                    far_hip = -0.58 * slide;
+                    far_knee = 0.95 * slide;
+                    near_hip = 0.88 * slide;
+                    near_knee = 0.18;
+                }
+            }
+            ActorAction::SitRest => {
+                let k = if progress < 0.16 {
+                    progress / 0.16
+                } else if progress > 0.84 {
+                    (1.0 - progress) / 0.16
+                } else {
+                    1.0
+                };
+                let breathe = (rt.timer * 2.6).sin();
+                squat_drop = 4.6 * k * scale;
+                scale_y = 1.0 - 0.08 * k + breathe * 0.03;
+                scale_x = 1.0 + 0.08 * k - breathe * 0.02;
+                lean = -0.02 * k + breathe * 0.025;
+                far_hip = 0.72 * k;
+                far_knee = 1.05 * k;
+                near_hip = 0.80 * k;
+                near_knee = 1.00 * k;
+            }
+            ActorAction::DrinkWater => {
+                // Joyful cheerful hydrate bounce!
+                let cyc = (progress * 3.0).fract();
+                let arc = (cyc * std::f32::consts::PI).sin();
+                jump_y = arc * 5.2 * scale;
+                scale_y = 1.0 + arc * 0.06;
+                scale_x = 1.0 - arc * 0.04;
+                lean = (rt.timer * 5.0).sin() * 0.08;
+                far_hip = -0.22 * arc;
+                near_hip = 0.26 * arc;
+            }
+            // === SYLPHIETTE (FITZ) ===
+            ActorAction::SylphyWindGlide => {
+                let env = (progress * std::f32::consts::PI).sin().powf(0.45);
+                jump_y = (7.2 + (rt.timer * 4.2).sin() * 1.9) * env * scale;
+                lean = 0.04 * env + (rt.timer * 2.6).sin() * 0.035;
+                let dangle = (rt.timer * 3.8).sin() * 0.16;
+                far_hip = -0.22 + dangle;
+                far_knee = 0.24;
+                near_hip = -0.05 - dangle;
+                near_knee = 0.18;
+            }
+            ActorAction::SylphyHealBloom => {
+                let breathe = (rt.timer * 3.0).sin();
+                jump_y = (1.6 + breathe.abs() * 1.2) * scale;
+                scale_y = 1.0 + breathe * 0.028;
+                lean = breathe * 0.025;
+                far_hip = -0.08;
+                near_hip = 0.10;
+            }
+            ActorAction::SylphySilentBarrier => {
+                // Composed upright Fitz bodyguard protective stance
+                let pulse = (rt.timer * 5.0).sin();
+                lean = 0.0;
+                scale_y = 0.99 + pulse * 0.014;
+                far_hip = -0.18;
+                far_knee = 0.14;
+                near_hip = 0.22;
+                near_knee = 0.12;
+            }
+            ActorAction::SylphyWindBlade => {
+                let flick = (rt.timer * 8.5).sin().max(0.0);
+                lean = 0.05 * flick;
+                lunge_x = 2.8 * flick * scale;
+                jump_y = (1.5 + flick * 1.6) * scale;
+                far_hip = -0.18;
+                near_hip = 0.24;
+            }
+            // === ROXY MIGURDIA ===
+            ActorAction::RoxyCumulonimbus => {
+                // Raises staff toward storm cloud -> slight recoil on lightning strike
+                let strike = (0.58..=0.72).contains(&progress);
+                jump_y = (if strike { 2.8 } else { 1.0 + (rt.timer * 3.5).sin().abs() * 0.9 }) * scale;
+                lean = if strike { -0.08 } else { -0.02 };
+                scale_y = if strike { 1.04 } else { 1.0 };
+                far_hip = -0.12;
+                near_hip = 0.14;
+            }
+            ActorAction::RoxyIcicleBarrage => {
+                let pulse = ((progress * 3.0).fract() * std::f32::consts::PI).sin();
+                lean = 0.02 - pulse * 0.08;
+                lunge_x = -pulse * 1.8 * scale;
+                far_hip = -0.18;
+                near_hip = 0.22;
+            }
+            ActorAction::RoxyChantCircle => {
+                // Formal composed upright chanting posture
+                let sway = (rt.timer * 2.8).sin();
+                jump_y = (1.2 + sway.abs() * 0.9) * scale;
+                lean = sway * 0.025;
+                far_hip = -0.10;
+                near_hip = 0.10;
+            }
+            ActorAction::RoxyHatBlink => {
+                // Petite hat-adjust tilt & deadpan stillness
+                let dip = if (0.15..0.42).contains(&progress) {
+                    ((progress - 0.15) / 0.27 * std::f32::consts::PI).sin()
+                } else {
+                    0.0
+                };
+                lean = -0.05 * dip;
+                scale_y = 1.0 - 0.04 * dip;
+                scale_x = 1.0 + 0.025 * dip;
+                far_hip = -0.06;
+                near_hip = 0.08;
+            }
+            // === RUDEUS GREYRAT ===
+            ActorAction::RudeusStoneCannon => {
+                // Compact sniper stance -> sharp recoil kickback when Stone Cannon fires!
+                if progress < 0.44 {
+                    let c = progress / 0.44;
+                    lean = 0.04 * c;
+                    squat_drop = 1.4 * c * scale;
+                    scale_y = 1.0 - 0.04 * c;
+                } else {
+                    let r = (1.0 - ((progress - 0.44) / 0.35).min(1.0)).powi(2);
+                    lean = -0.18 * r;
+                    lunge_x = -4.5 * r * scale;
+                    jump_y = 1.5 * r * scale;
+                }
+                far_hip = -0.26;
+                far_knee = 0.24;
+                near_hip = 0.30;
+                near_knee = 0.20;
+            }
+            ActorAction::RudeusQuagmire => {
+                // Upright ground-tap cast stance
+                let tap = if progress < 0.30 {
+                    (progress / 0.30 * std::f32::consts::PI).sin()
+                } else {
+                    0.0
+                };
+                lean = 0.10 * tap;
+                squat_drop = 1.8 * tap * scale;
+                far_hip = -0.16;
+                near_hip = 0.20;
+            }
+            ActorAction::RudeusForesightEye => {
+                // Demon Eye flash (0..0.42) -> slick evasive back-hop (0.42..0.85)!
+                if progress > 0.42 && progress < 0.85 {
+                    let u = (progress - 0.42) / 0.43;
+                    let arc = 4.0 * u * (1.0 - u);
+                    jump_y = arc * 8.2 * scale;
+                    lunge_x = -arc * 7.5 * scale;
+                    lean = -0.14 * arc;
+                    far_hip = -0.45 * arc;
+                    far_knee = 0.80 * arc;
+                    near_hip = 0.48 * arc;
+                    near_knee = 0.72 * arc;
+                }
+            }
+            ActorAction::RudeusEarthPillar => {
+                // Stone pillar bursts under feet -> Rudeus rides it up and leaps cleanly inside headroom!
+                if progress < 0.42 {
+                    let u = (progress / 0.42).powf(0.55);
+                    pillar_h = u * 7.8 * scale;
+                    jump_y = pillar_h;
+                } else if progress < 0.82 {
+                    let u = (progress - 0.42) / 0.40;
+                    pillar_h = (1.0 - u * 0.88) * 7.8 * scale;
+                    jump_y = (7.8 + 4.0 * u * (1.0 - u) * 3.2 - u * 7.8).max(0.0) * scale;
+                    far_hip = -0.34;
+                    far_knee = 0.58;
+                    near_hip = 0.38;
+                    near_knee = 0.58;
+                }
+            }
+            // === ERIS BOREAS GREYRAT (ZERO MAGIC!) ===
+            ActorAction::ErisSwordOfLight => {
+                // Deep low Iaido draw crouch (0..0.42) -> supersonic flash dash (0.42..0.60) -> sharp follow-through!
+                if progress < 0.42 {
+                    let c = (progress / 0.42).min(1.0);
+                    squat_drop = 3.8 * c * scale;
+                    scale_y = 1.0 - 0.14 * c;
+                    scale_x = 1.0 + 0.12 * c;
+                    lean = 0.16 * c;
+                    far_hip = -0.58 * c;
+                    far_knee = 0.92 * c;
+                    near_hip = 0.56 * c;
+                    near_knee = 0.68 * c;
+                } else if progress < 0.64 {
+                    let u = (progress - 0.42) / 0.22;
+                    lunge_x = (u * 11.0).min(11.0) * scale;
+                    lean = 0.24 * (1.0 - u * 0.4);
+                    scale_x = 1.14;
+                    scale_y = 0.90;
+                    jump_y = 2.6 * (1.0 - u) * scale;
+                    far_hip = -0.78;
+                    far_knee = 0.25;
+                    near_hip = 0.82;
+                    near_knee = 0.38;
+                } else {
+                    let rec = (progress - 0.64) / 0.36;
+                    lunge_x = 11.0 * (1.0 - rec) * scale;
+                    lean = 0.10 * (1.0 - rec);
+                    far_hip = -0.40 * (1.0 - rec);
+                    near_hip = 0.45 * (1.0 - rec);
+                }
+            }
+            ActorAction::ErisMadDogCombo => {
+                // Explosive 3-beat Mad Dog sword rush: low dash up-slash -> airborne overhead slam -> flash X-cross finisher!
+                let beat_idx = ((progress * 3.0).floor() as i32).clamp(0, 2);
+                let beat = (progress * 3.0).fract();
+                match beat_idx {
+                    0 => {
+                        // Beat 0: crouch wind-up -> rapid forward lunge & upward rising slash
+                        if beat < 0.22 {
+                            let w = beat / 0.22;
+                            lunge_x = -4.2 * w * scale;
+                            squat_drop = 2.4 * w * scale;
+                            scale_y = 1.0 - 0.08 * w;
+                            scale_x = 1.0 + 0.07 * w;
+                            lean = 0.06 * w;
+                        } else {
+                            let u = (beat - 0.22) / 0.78;
+                            let burst = (u * 2.4).min(1.0);
+                            let arc = (u * std::f32::consts::PI).sin();
+                            lunge_x = (-4.2 + burst * 10.6) * scale;
+                            jump_y = arc * 4.8 * scale;
+                            lean = -0.14 * (1.0 - u * 0.45);
+                            scale_x = 1.0 + 0.09 * arc;
+                            scale_y = 1.0 - 0.06 * arc;
+                        }
+                    }
+                    1 => {
+                        // Beat 1: high airborne leap -> fierce downward overhead cleave slam!
+                        let arc = (beat * std::f32::consts::PI).sin();
+                        let slam = ((beat - 0.35) / 0.65).clamp(0.0, 1.0);
+                        lunge_x = (6.4 + slam * 4.4) * scale;
+                        jump_y = if beat < 0.52 {
+                            (beat / 0.52 * std::f32::consts::PI * 0.85).sin() * 7.8 * scale
+                        } else {
+                            (1.0 - (beat - 0.52) / 0.48) * 2.0 * scale
+                        };
+                        squat_drop = if beat > 0.56 {
+                            ((1.0 - (beat - 0.56) / 0.44).max(0.0)) * 2.2 * scale
+                        } else {
+                            0.0
+                        };
+                        lean = -0.10 + slam * 0.18;
+                        scale_x = 1.0 + 0.08 * arc;
+                        scale_y = 1.0 - 0.06 * arc;
+                    }
+                    _ => {
+                        // Beat 2: brief gather -> blazing flash-through X-cross finisher!
+                        if beat < 0.18 {
+                            let w = beat / 0.18;
+                            lunge_x = (10.8 - 6.8 * w) * scale;
+                            squat_drop = 2.6 * w * scale;
+                            scale_y = 1.0 - 0.10 * w;
+                            scale_x = 1.0 + 0.08 * w;
+                            lean = 0.08 * w;
+                        } else if beat < 0.62 {
+                            let u = (beat - 0.18) / 0.44;
+                            let dash = 1.0 - (1.0 - u).powi(3);
+                            lunge_x = (4.0 + dash * 11.2) * scale;
+                            jump_y = (1.0 - u) * 2.4 * scale;
+                            scale_x = 1.15 - 0.08 * u;
+                            scale_y = 0.89 + 0.06 * u;
+                            lean = 0.10 * (1.0 - u * 0.4);
+                        } else {
+                            let rec = (beat - 0.62) / 0.38;
+                            lunge_x = 15.2 * (1.0 - rec) * scale;
+                            lean = 0.06 * (1.0 - rec);
+                        }
+                    }
+                }
+                let stride = (beat * std::f32::consts::PI).sin();
+                far_hip = -0.62 * stride;
+                far_knee = 0.38;
+                near_hip = 0.68 * stride;
+                near_knee = 0.34;
+            }
+            ActorAction::ErisToukiBurst => {
+                // Fierce upright grounded warrior battle-aura surge!
+                let vib = (rt.timer * 24.0).sin();
+                squat_drop = 1.6 * scale;
+                lean = 0.02 + vib * 0.022;
+                scale_y = 0.96 + (rt.timer * 9.0).sin() * 0.028;
+                scale_x = 1.04;
+                far_hip = -0.34;
+                far_knee = 0.38;
+                near_hip = 0.38;
+                near_knee = 0.34;
+            }
+            ActorAction::ErisFierceTsundere => {
+                // Classic fiery Eris double-stomp & proud upright hmph!
+                let stomp = ((progress * 2.0).fract() * std::f32::consts::PI).sin();
+                jump_y = stomp * 3.4 * scale;
+                lean = -0.06 + stomp * 0.08;
+                scale_y = 1.0 - 0.05 * (1.0 - stomp);
+                far_hip = -0.16;
+                near_hip = 0.28 * stomp;
+                near_knee = 0.45 * stomp;
+            }
+            ActorAction::Wave => {
+                let w = (rt.timer * 5.2).sin();
+                let bounce = (rt.timer * 5.2).sin().abs();
+                jump_y = bounce * 2.0 * scale;
+                scale_y = 1.0 + bounce * 0.04;
+                scale_x = 1.0 - bounce * 0.02;
+                lean = w * 0.08;
+                far_hip = -0.10;
+                near_hip = 0.12 + w.max(0.0) * 0.16;
+            }
+        }
+    }
+
+    // Apply upright posture compensation so forward-pitched base running sprites stand tall & straight!
+    let upright_factor = match action {
+        ActorAction::Sprint | ActorAction::DashSlide => 0.18,
+        ActorAction::Run | ActorAction::SylphyWindGlide => 0.52,
+        ActorAction::ErisSwordOfLight => 0.30,
+        ActorAction::ErisMadDogCombo => 0.32,
+        _ => 1.0,
+    };
+    let final_lean = if anim_on {
+        lean + spec.upright_lean * upright_factor
+    } else {
+        spec.upright_lean * 0.65
+    };
+
+    let base_flip = look_flip_override.unwrap_or(flip);
+    let dir_sign = if base_flip { -1.0 } else { 1.0 };
+    let draw_x = cx + dir_sign * lunge_x;
+
+    // 1. Ground shadow (or Quagmire / Earth Pillar beneath!)
+    if !compact && anim_on && action == ActorAction::RudeusQuagmire {
+        draw_quagmire_fx(pixmap, ss, draw_x + dir_sign * 10.0, bottom_y, draw_h, progress, rt.timer);
+    }
+    if !compact && anim_on && pillar_h > 0.5 {
+        draw_earth_pillar(pixmap, ss, draw_x, bottom_y, pillar_h, scale);
+    }
+
+    let shadow_s = (1.0 - jump_y / (18.0 * scale)).clamp(0.45, 1.0);
+    let shadow_col = if is_dark {
+        Color::from_rgba8(0, 0, 0, 110)
+    } else {
+        Color::from_rgba8(0, 0, 0, 38)
+    };
+    draw_ellipse_fill(pixmap, ss, draw_x, bottom_y, 8.2 * scale * shadow_s, 1.5 * shadow_s, shadow_col);
+
+    // 2. Background character-specific FX (behind character body)
+    if anim_on && !compact {
+        match action {
+            ActorAction::SylphyWindGlide => {
+                draw_sylphy_wind_glide_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::SylphyHealBloom => {
+                draw_sylphy_heal_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::RoxyChantCircle => {
+                draw_roxy_magic_circle(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::ErisToukiBurst => {
+                draw_eris_touki_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::ErisSwordOfLight if (0.40..=0.86).contains(&progress) => {
+                draw_eris_sword_of_light_trail_bg(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::Sprint => {
+                // Crisp tapered aerodynamic speed-lances trailing behind!
+                let col_main = if is_dark {
+                    Color::from_rgba8(255, 255, 255, 130)
+                } else {
+                    Color::from_rgba8(51, 65, 85, 90)
+                };
+                for k in 0..3 {
+                    let ly = bottom_y - draw_h * (0.26 + k as f32 * 0.23);
+                    let shift = ((rt.timer * 56.0 + k as f32 * 7.5) % 10.0) * scale;
+                    let lx = draw_x - dir_sign * (8.0 * scale + shift);
+                    draw_tapered_lance(
+                        pixmap,
+                        ss,
+                        lx - dir_sign * 13.0 * scale,
+                        ly,
+                        lx,
+                        ly,
+                        1.15 * scale,
+                        if k == 1 { with_alpha(spec.glow, 0.78) } else { col_main },
+                    );
+                }
+            }
+            ActorAction::DashSlide if progress >= 0.36 => {
+                draw_dash_slide_bg_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign, spec.glow);
+            }
+            ActorAction::SitRest => {
+                // Soft warm resting aura cushion beneath seated character
+                draw_ellipse_fill(
+                    pixmap,
+                    ss,
+                    draw_x,
+                    bottom_y - 0.5,
+                    11.5 * scale,
+                    2.6 * scale,
+                    with_alpha(spec.glow, 0.16),
+                );
+            }
+            ActorAction::DrinkWater => {
+                // Refreshing expanding sky-blue water ripple rings beneath feet
+                let u1 = (rt.timer * 1.1).fract();
+                let u2 = (rt.timer * 1.1 + 0.5).fract();
+                for u in [u1, u2] {
+                    draw_ellipse_stroke(
+                        pixmap,
+                        ss,
+                        draw_x,
+                        bottom_y - 0.6,
+                        (7.0 + u * 10.0) * scale,
+                        (1.8 + u * 2.2) * scale,
+                        1.1,
+                        with_alpha(hex_color("#38bdf8"), (1.0 - u) * 0.72),
+                    );
+                }
+            }
+            ActorAction::RudeusForesightEye if (0.42..=0.86).contains(&progress) => {
+                // Translucent emerald time-dodge afterimage where Rudeus stood before evading!
+                let fade = (1.0 - ((progress - 0.42) / 0.44).clamp(0.0, 1.0)) * 0.42;
+                if let ActorVisual::Puppet { full, upper, .. } = &spec.visual {
+                    if let Some(sp) = full.as_ref().or(upper.as_ref()) {
+                        let aspect = sp.pixmap.width() as f32 / sp.pixmap.height().max(1) as f32;
+                        let draw_w = draw_h * aspect;
+                        draw_sprite_transformed_opacity(
+                            pixmap,
+                            ss,
+                            &sp.pixmap,
+                            cx,
+                            bottom_y - draw_h * 0.5,
+                            draw_w,
+                            draw_h,
+                            if base_flip { -1.0 } else { 1.0 },
+                            1.0,
+                            0.0,
+                            fade,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Character body (articulated legs + upper torso OR action pose OR spritesheet OR animated GIF)
+    match &spec.visual {
+        ActorVisual::Puppet { upper, full, action_pose } => {
+            let ref_sp = upper.as_ref().or(full.as_ref());
+            if let Some(rsp) = ref_sp {
+                let aspect = rsp.pixmap.width() as f32 / rsp.pixmap.height().max(1) as f32;
+                let draw_w = draw_h * aspect;
+                let base_y = bottom_y - jump_y + squat_drop;
+                let sx_signed = if base_flip { -scale_x } else { scale_x };
+
+                let use_slash_pose = anim_on
+                    && !compact
+                    && action_pose.is_some()
+                    && (action == ActorAction::ErisMadDogCombo
+                        || (action == ActorAction::ErisSwordOfLight && (0.36..=0.90).contains(&progress)));
+
+                if use_slash_pose {
+                    let pose = action_pose.as_ref().unwrap();
+                    let pose_aspect = pose.pixmap.width() as f32 / pose.pixmap.height().max(1) as f32;
+                    let pose_w = draw_h * pose_aspect;
+                    // Supersonic speed afterimage ghosts during Sword of Light & Mad Dog 3-hit rush!
+                    if action == ActorAction::ErisSwordOfLight && (0.40..=0.72).contains(&progress) {
+                        let ghost_fade = 1.0 - ((progress - 0.40) / 0.32).clamp(0.0, 1.0);
+                        draw_sprite_transformed_opacity(
+                            pixmap,
+                            ss,
+                            &pose.pixmap,
+                            draw_x - dir_sign * 13.0 * scale,
+                            base_y - draw_h * 0.5,
+                            pose_w,
+                            draw_h,
+                            sx_signed,
+                            scale_y,
+                            final_lean,
+                            0.18 * ghost_fade,
+                        );
+                        draw_sprite_transformed_opacity(
+                            pixmap,
+                            ss,
+                            &pose.pixmap,
+                            draw_x - dir_sign * 6.5 * scale,
+                            base_y - draw_h * 0.5,
+                            pose_w,
+                            draw_h,
+                            sx_signed,
+                            scale_y,
+                            final_lean,
+                            0.34 * ghost_fade,
+                        );
+                    } else if action == ActorAction::ErisMadDogCombo {
+                        let beat_idx = ((progress * 3.0).floor() as i32).clamp(0, 2);
+                        let beat_t = (progress * 3.0).fract();
+                        let ghost_a = if beat_idx == 2 {
+                            if (0.18..=0.74).contains(&beat_t) {
+                                1.0 - ((beat_t - 0.18) / 0.56).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            }
+                        } else if (0.20..=0.75).contains(&beat_t) {
+                            (1.0 - ((beat_t - 0.20) / 0.55).clamp(0.0, 1.0)) * 0.8
+                        } else {
+                            0.0
+                        };
+                        if ghost_a > 0.04 {
+                            draw_sprite_transformed_opacity(
+                                pixmap,
+                                ss,
+                                &pose.pixmap,
+                                draw_x - dir_sign * 6.5 * scale,
+                                base_y - draw_h * 0.5 + if beat_idx == 1 { -2.5 * scale } else { 0.0 },
+                                pose_w,
+                                draw_h,
+                                sx_signed,
+                                scale_y,
+                                final_lean,
+                                0.34 * ghost_a,
+                            );
+                            if beat_idx == 2 {
+                                draw_sprite_transformed_opacity(
+                                    pixmap,
+                                    ss,
+                                    &pose.pixmap,
+                                    draw_x - dir_sign * 13.0 * scale,
+                                    base_y - draw_h * 0.5,
+                                    pose_w,
+                                    draw_h,
+                                    sx_signed,
+                                    scale_y,
+                                    final_lean,
+                                    0.20 * ghost_a,
+                                );
+                            }
+                        }
+                    }
+                    draw_sprite_transformed(
+                        pixmap,
+                        ss,
+                        &pose.pixmap,
+                        draw_x,
+                        base_y - draw_h * 0.5,
+                        pose_w,
+                        draw_h,
+                        sx_signed,
+                        scale_y,
+                        final_lean,
+                    );
+                } else if !anim_on || upper.is_none() {
+                    let img = full.as_ref().or(upper.as_ref()).unwrap();
+                    draw_sprite_transformed(
+                        pixmap,
+                        ss,
+                        &img.pixmap,
+                        draw_x,
+                        base_y - draw_h * 0.5,
+                        draw_w,
+                        draw_h,
+                        sx_signed,
+                        scale_y,
+                        if anim_on { final_lean } else { spec.upright_lean * 0.5 },
+                    );
+                } else {
+                    let up = upper.as_ref().unwrap();
+                    let left_x = -draw_w * 0.5;
+                    let top_y = -draw_h + 1.0;
+                    let hip_x = left_x + draw_w * spec.hip_x;
+                    let hip_y = top_y + draw_h * spec.hip_y;
+
+                    // Articulated far & near legs
+                    draw_articulated_leg(
+                        pixmap,
+                        ss,
+                        draw_x,
+                        base_y,
+                        sx_signed,
+                        scale_y,
+                        hip_x - 1.2 * scale,
+                        hip_y,
+                        scale,
+                        far_hip,
+                        far_knee,
+                        spec.far_leg,
+                        spec.far_boot,
+                    );
+                    draw_articulated_leg(
+                        pixmap,
+                        ss,
+                        draw_x,
+                        base_y,
+                        sx_signed,
+                        scale_y,
+                        hip_x + 0.8 * scale,
+                        hip_y,
+                        scale,
+                        near_hip,
+                        near_knee,
+                        spec.leg_color,
+                        spec.boot,
+                    );
+
+                    // Upper body pivoted smoothly around hip
+                    let px_w = up.pixmap.width() as f32;
+                    let px_h = up.pixmap.height() as f32;
+                    let img_sx = draw_w / px_w;
+                    let img_sy = draw_h / px_h;
+
+                    let ts = Transform::from_translate(left_x - hip_x, top_y - hip_y)
+                        .pre_scale(img_sx, img_sy)
+                        .post_rotate(final_lean.to_degrees())
+                        .post_translate(hip_x, hip_y)
+                        .post_scale(sx_signed, scale_y)
+                        .post_translate(draw_x, base_y)
+                        .post_scale(ss, ss);
+
+                    pixmap.draw_pixmap(
+                        0,
+                        0,
+                        up.pixmap.as_ref(),
+                        &PixmapPaint {
+                            opacity: 1.0,
+                            blend_mode: tiny_skia::BlendMode::SourceOver,
+                            quality: FilterQuality::Bilinear,
+                        },
+                        ts,
+                        None,
+                    );
+                }
+            }
+        }
+        ActorVisual::SpriteSheet {
+            sheet,
+            frame_w,
+            frame_h,
+            fps,
+            row_run,
+            row_idle,
+            row_jump,
+            row_cast,
+        } => {
+            let (row, count) = match action {
+                ActorAction::Hop | ActorAction::RudeusEarthPillar => *row_jump,
+                ActorAction::Wave | ActorAction::SitRest | ActorAction::RoxyHatBlink => *row_idle,
+                ActorAction::Run | ActorAction::Sprint | ActorAction::DashSlide => *row_run,
+                _ => *row_cast,
+            };
+            let col = if anim_on && count > 1 {
+                ((rt.timer * *fps) as u32) % count
+            } else {
+                0
+            };
+            let fw = (*frame_w).max(1);
+            let fh = (*frame_h).max(1);
+            if let Some(sub) = crop_pixmap(&sheet.pixmap, col * fw, row * fh, fw, fh) {
+                let draw_w = draw_h * (fw as f32 / fh as f32);
+                draw_sprite_transformed(
+                    pixmap,
+                    ss,
+                    &sub,
+                    draw_x,
+                    bottom_y - jump_y + squat_drop - draw_h * 0.5,
+                    draw_w,
+                    draw_h,
+                    if base_flip { -scale_x } else { scale_x },
+                    scale_y,
+                    lean,
+                );
+            }
+        }
+        ActorVisual::Animated { frames } => {
+            if !frames.is_empty() {
+                let fr = &frames[rt.anim_frame_idx % frames.len()];
+                let aspect = fr.pixmap.width() as f32 / fr.pixmap.height().max(1) as f32;
+                let draw_w = draw_h * aspect;
+                draw_sprite_transformed(
+                    pixmap,
+                    ss,
+                    &fr.pixmap,
+                    draw_x,
+                    bottom_y - jump_y + squat_drop - draw_h * 0.5,
+                    draw_w,
+                    draw_h,
+                    if base_flip { -scale_x } else { scale_x },
+                    scale_y,
+                    0.0,
+                );
+            }
+        }
+    }
+
+    // 4. Foreground canonical signature FX (drawn crisp ON TOP of character!)
+    if anim_on && !compact {
+        match action {
+            ActorAction::Hop => {
+                draw_hop_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, spec.glow);
+            }
+            ActorAction::Wave => {
+                draw_wave_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign, spec.glow);
+            }
+            ActorAction::PeekLook => {
+                draw_peek_question_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign, spec.glow);
+            }
+            ActorAction::DashSlide if progress >= 0.36 => {
+                draw_dash_slide_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::DrinkWater => {
+                draw_drink_water_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::SylphyWindGlide => {
+                draw_sylphy_wind_glide_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::SylphyHealBloom => {
+                draw_sylphy_heal_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::SylphySilentBarrier => {
+                draw_sylphy_barrier_fx(pixmap, ss, draw_x, bottom_y - draw_h * 0.48, draw_h * 0.56, rt.timer);
+            }
+            ActorAction::SylphyWindBlade => {
+                // Crisp swirling emerald muzzle vortex right in front of staff on shot beats
+                let pulse = ((progress * 3.0).fract() * std::f32::consts::PI).sin();
+                draw_ellipse_stroke(
+                    pixmap,
+                    ss,
+                    draw_x + dir_sign * 13.0 * scale,
+                    bottom_y - draw_h * 0.52,
+                    2.2 * scale,
+                    (4.5 + pulse * 2.5) * scale,
+                    1.25,
+                    with_alpha(hex_color("#34d399"), 0.45 + pulse * 0.5),
+                );
+            }
+            ActorAction::RoxyCumulonimbus => {
+                draw_roxy_cumulonimbus_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer, dir_sign);
+            }
+            ActorAction::RoxyChantCircle => {
+                draw_roxy_magic_circle_fg(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::RoxyIcicleBarrage => {
+                draw_roxy_icicle_sigil_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::RoxyHatBlink => {
+                draw_roxy_hat_blink_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::RudeusStoneCannon => {
+                draw_rudeus_stone_cannon_charge_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer, dir_sign);
+            }
+            ActorAction::RudeusForesightEye => {
+                draw_rudeus_foresight_eye_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer, dir_sign);
+            }
+            ActorAction::ErisSwordOfLight => {
+                draw_eris_sword_of_light_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::ErisMadDogCombo => {
+                draw_eris_maddog_combo_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::ErisToukiBurst => {
+                draw_eris_touki_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::ErisFierceTsundere => {
+                draw_eris_tsundere_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::SitRest => {
+                draw_sit_zzz_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign, spec.glow);
+            }
+            _ => {}
+        }
+    }
+}
+
+/* ================= CANONICAL MUSHOKU TENSEI FX DRAWERS ================= */
+
+/// Draws a crisp tapered flame tongue rising from (base_x, base_y) with sway & pointed tip.
+#[allow(clippy::too_many_arguments)]
+fn draw_flame_tongue(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    base_x: f32,
+    base_y: f32,
+    half_w: f32,
+    height: f32,
+    sway: f32,
+    color: Color,
+) {
+    if height <= 0.6 || half_w <= 0.25 {
+        return;
+    }
+    let tip_x = base_x + sway;
+    let tip_y = base_y - height;
+    let mut pb = PathBuilder::new();
+    pb.move_to(base_x - half_w, base_y);
+    pb.quad_to(
+        base_x - half_w * 0.95 + sway * 0.35,
+        base_y - height * 0.55,
+        tip_x,
+        tip_y,
+    );
+    pb.quad_to(
+        base_x + half_w * 0.95 + sway * 0.35,
+        base_y - height * 0.55,
+        base_x + half_w,
+        base_y,
+    );
+    pb.close();
+    fill_path(pixmap, ss, &pb, color);
+}
+
+fn draw_4pt_star(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, color: Color) {
+    if r <= 0.4 {
+        return;
+    }
+    draw_tapered_lance(pixmap, ss, cx - r, cy, cx + r, cy, r * 0.24, color);
+    draw_tapered_lance(pixmap, ss, cx, cy - r, cx, cy + r, r * 0.24, color);
+}
+
+fn draw_hop_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    glow: Color,
+) {
+    let scale = draw_h / 31.0;
+    let cyc = (progress * 2.0).fract();
+    if cyc < 0.24 || cyc > 0.76 {
+        let u = if cyc < 0.24 { cyc / 0.24 } else { (cyc - 0.76) / 0.24 };
+        draw_ellipse_stroke(
+            pixmap,
+            ss,
+            cx,
+            bottom_y - 0.4,
+            (6.0 + u * 8.5) * scale,
+            (1.4 + u * 1.4) * scale,
+            1.05,
+            with_alpha(glow, (1.0 - u) * 0.8),
+        );
+    } else {
+        let u = (cyc - 0.24) / 0.52;
+        let a = (u * std::f32::consts::PI).sin();
+        draw_4pt_star(pixmap, ss, cx - 10.5 * scale, bottom_y - draw_h * 0.88 - u * 3.0, 2.8 * scale * a, with_alpha(hex_color("#fde68a"), a));
+        draw_4pt_star(pixmap, ss, cx + 10.5 * scale, bottom_y - draw_h * 0.78 - u * 4.0, 2.3 * scale * a, with_alpha(glow, a));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_wave_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+    glow: Color,
+) {
+    let scale = draw_h / 31.0;
+    let wag = (timer * 5.2).sin();
+    let ox = cx + dir * 11.5 * scale;
+    let oy = bottom_y - draw_h * 0.74 + wag * 1.8 * scale;
+    // Twin cheerful waving motion arcs "))"
+    for k in 0..2 {
+        let r = (3.4 + k as f32 * 2.4) * scale;
+        let a = (0.85 - k as f32 * 0.22) * (0.65 + 0.35 * wag.abs());
+        let (a0, a1) = if dir >= 0.0 { (-0.75, 0.75) } else { (std::f32::consts::PI - 0.75, std::f32::consts::PI + 0.75) };
+        draw_arc_stroke(pixmap, ss, ox, oy, r, a0, a1, 1.25, with_alpha(hex_color("#fde68a"), a));
+    }
+    // Floating cheerful sparkle / mini greeting heart above
+    let u = (timer * 0.9).fract();
+    let hy = (bottom_y - draw_h * 0.92 - u * 5.0 * scale).max(4.5);
+    let ha = (u * std::f32::consts::PI).sin();
+    draw_4pt_star(pixmap, ss, cx + dir * 8.5 * scale, hy, 2.8 * scale * ha, with_alpha(glow, ha));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_peek_question_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+    glow: Color,
+) {
+    let scale = draw_h / 31.0;
+    let a = (progress * std::f32::consts::PI).sin().powf(0.4);
+    let qx = cx + dir * 10.5 * scale;
+    let qy = (bottom_y - draw_h - 1.5 * scale - a * 2.0).max(5.5);
+    let col = with_alpha(hex_color("#fbbf24"), a);
+    // Crisp vector "?" mark
+    let mut pb = PathBuilder::new();
+    pb.move_to(qx - 2.1 * scale, qy - 1.2 * scale);
+    pb.quad_to(qx - 2.1 * scale, qy - 3.6 * scale, qx + 0.2 * scale, qy - 3.6 * scale);
+    pb.quad_to(qx + 2.4 * scale, qy - 3.6 * scale, qx + 2.2 * scale, qy - 1.5 * scale);
+    pb.quad_to(qx + 2.0 * scale, qy - 0.2 * scale, qx, qy + 0.4 * scale);
+    pb.line_to(qx, qy + 1.5 * scale);
+    stroke_path(pixmap, ss, &pb, 1.55 * scale, col);
+    draw_circle_fill(pixmap, ss, qx, qy + 3.2 * scale, 0.9 * scale, col);
+    draw_circle_stroke(pixmap, ss, qx, qy, 5.2 * scale, 0.8, with_alpha(glow, a * 0.35));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dash_slide_bg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+    glow: Color,
+) {
+    let scale = draw_h / 31.0;
+    let k = ((progress - 0.36) / 0.64).clamp(0.0, 1.0);
+    let fade = (1.0 - k).powf(0.5);
+    // Razor horizontal slide streak behind character
+    draw_tapered_lance(
+        pixmap,
+        ss,
+        cx - dir * (22.0 * scale),
+        bottom_y - 3.5 * scale,
+        cx + dir * 4.0 * scale,
+        bottom_y - 3.5 * scale,
+        2.0 * scale * fade,
+        with_alpha(glow, fade * 0.78),
+    );
+    draw_tapered_lance(
+        pixmap,
+        ss,
+        cx - dir * (16.0 * scale),
+        bottom_y - 3.5 * scale,
+        cx + dir * 4.0 * scale,
+        bottom_y - 3.5 * scale,
+        0.85 * scale * fade,
+        with_alpha(Color::WHITE, fade * 0.9),
+    );
+}
+
+fn draw_dash_slide_fg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let k = ((progress - 0.36) / 0.64).clamp(0.0, 1.0);
+    let fade = (1.0 - k).powf(0.55);
+    // Billowing brake dust clouds + friction sparks at leading boot!
+    for i in 0..3 {
+        let u = (k * 1.4 + i as f32 * 0.14).clamp(0.0, 1.0);
+        let dx = cx + dir * (7.5 - i as f32 * 3.8) * scale + dir * u * 3.0;
+        let dy = bottom_y - (1.8 + u * 4.5 + i as f32 * 1.2) * scale;
+        draw_circle_fill(
+            pixmap,
+            ss,
+            dx,
+            dy,
+            (2.2 + u * 2.4) * scale,
+            with_alpha(hex_color("#e2e8f0"), (1.0 - u) * 0.65),
+        );
+    }
+    draw_4pt_star(
+        pixmap,
+        ss,
+        cx + dir * 8.5 * scale,
+        bottom_y - 2.0 * scale,
+        3.2 * scale * fade,
+        with_alpha(hex_color("#fde68a"), fade),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sit_zzz_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+    glow: Color,
+) {
+    let scale = draw_h / 31.0;
+    // Two crisp vector "Z" letters floating upward smoothly
+    for k in 0..2 {
+        let u = (progress * 1.4 + k as f32 * 0.45).fract();
+        let a = (u * std::f32::consts::PI).sin() * 0.95;
+        let zx = cx + dir * (8.0 + k as f32 * 4.5) * scale + (u * 4.0).sin() * 1.5;
+        let zy = (bottom_y - draw_h * 0.72 - u * 9.5 * scale - k as f32 * 3.0).max(5.0);
+        let sz = (2.1 + k as f32 * 0.7) * scale;
+        let mut pb = PathBuilder::new();
+        pb.move_to(zx - sz, zy - sz);
+        pb.line_to(zx + sz, zy - sz);
+        pb.line_to(zx - sz, zy + sz);
+        pb.line_to(zx + sz, zy + sz);
+        stroke_path(pixmap, ss, &pb, 1.35 * scale, with_alpha(glow, a));
+    }
+}
+
+fn draw_drink_water_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let bob = (timer * 4.2).sin() * 1.8 * scale;
+    // Crisp crystal-blue floating water droplet emblem beside character!
+    let dx = cx + dir * 12.0 * scale;
+    let dy = (bottom_y - draw_h * 0.72 + bob).max(9.0);
+    let r = 4.2 * scale;
+    let mut pb = PathBuilder::new();
+    pb.move_to(dx, dy - r * 1.35);
+    pb.quad_to(dx + r * 1.15, dy + r * 0.15, dx, dy + r * 0.95);
+    pb.quad_to(dx - r * 1.15, dy + r * 0.15, dx, dy - r * 1.35);
+    pb.close();
+    fill_path(pixmap, ss, &pb, with_alpha(hex_color("#38bdf8"), 0.92));
+    stroke_path(pixmap, ss, &pb, 1.0 * scale, with_alpha(Color::WHITE, 0.95));
+    // Glossy specular shine dot inside droplet
+    draw_circle_fill(
+        pixmap,
+        ss,
+        dx - r * 0.25,
+        dy + r * 0.1,
+        1.1 * scale,
+        with_alpha(Color::WHITE, 0.92),
+    );
+    // Twin floating sparkle stars
+    let s_a = 0.55 + 0.45 * (timer * 5.0).sin().abs();
+    draw_4pt_star(pixmap, ss, dx + r * 1.25, dy - r * 0.8, 2.3 * scale, with_alpha(hex_color("#bae6fd"), s_a));
+    draw_4pt_star(pixmap, ss, cx - dir * 10.0 * scale, (bottom_y - draw_h * 0.85 - bob).max(5.0), 2.1 * scale, with_alpha(hex_color("#34d399"), s_a));
+}
+
+fn draw_sylphy_wind_glide_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    // Back half of the 3D wind spiral (behind Sylphy)
+    let scale = draw_h / 31.0;
+    let c1 = hex_color("#10b981");
+    let c2 = hex_color("#a7f3d0");
+    for k in 0..2 {
+        let phase = timer * 4.4 + k as f32 * 1.4;
+        let y = bottom_y - (4.5 + k as f32 * 7.5) * scale;
+        let span = (15.0 - k as f32 * 2.0) * scale;
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - dir * span, y + phase.sin() * 1.6 * scale);
+        pb.quad_to(cx, y - 3.6 * scale, cx + dir * span * 0.85, y - phase.cos() * 1.2 * scale);
+        stroke_path(pixmap, ss, &pb, 1.5, with_alpha(if k == 0 { c1 } else { c2 }, 0.58));
+    }
+    draw_tapered_lance(
+        pixmap,
+        ss,
+        cx - dir * 19.0 * scale,
+        bottom_y - draw_h * 0.44,
+        cx - dir * 3.0 * scale,
+        bottom_y - draw_h * 0.52,
+        1.9 * scale,
+        with_alpha(c2, 0.46),
+    );
+}
+
+fn draw_sylphy_wind_glide_fg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    // Front 3D wrap-around wind ribbons sweeping IN FRONT of Sylphy's hovering boots & lower hem!
+    let scale = draw_h / 31.0;
+    let c1 = hex_color("#34d399");
+    let c2 = hex_color("#d1fae5");
+    for k in 0..2 {
+        let phase = timer * 4.8 + k as f32 * 1.7;
+        let y = bottom_y - (2.2 + k as f32 * 6.2) * scale + phase.sin() * 1.4 * scale;
+        let span = (15.5 - k as f32 * 2.5) * scale;
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - dir * span * 0.9, y - 1.2 * scale);
+        pb.quad_to(cx, y + 3.2 * scale, cx + dir * span * 0.95, y - 0.8 * scale);
+        stroke_path(pixmap, ss, &pb, if k == 0 { 2.0 } else { 1.3 }, with_alpha(c1, 0.82));
+        stroke_path(pixmap, ss, &pb, 0.85, with_alpha(c2, 0.90));
+    }
+    // Floating translucent wind-leaf glints orbiting in front
+    for i in 0..2 {
+        let u = (timer * 1.2 + i as f32 * 0.5).fract();
+        let lx = cx + (u * std::f32::consts::TAU).cos() * 13.0 * scale;
+        let ly = bottom_y - (4.0 + u * 16.0) * scale;
+        let a = (u * std::f32::consts::PI).sin() * 0.9;
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            lx - dir * 2.8 * scale,
+            ly + 0.8 * scale,
+            lx + dir * 2.8 * scale,
+            ly - 0.8 * scale,
+            1.05 * scale,
+            with_alpha(c2, a),
+        );
+    }
+}
+
+fn draw_sylphy_heal_fg_fx(pixmap: &mut Pixmap, ss: f32, cx: f32, bottom_y: f32, draw_h: f32, timer: f32) {
+    let scale = draw_h / 31.0;
+    let green = hex_color("#6ee7b7");
+    let gold = hex_color("#fef08a");
+    // Foreground rising golden stars & "+" crosses passing cleanly in front of lower body/flanks
+    for k in 0..3 {
+        let u = (timer * 0.72 + k as f32 * 0.33).fract();
+        let x = cx + ((k as f32 * 2.1 + timer * 2.0).sin()) * 11.0 * scale;
+        let y = (bottom_y - 2.0 - u * (draw_h * 0.82)).max(6.0);
+        let a = (u * std::f32::consts::PI).sin() * 0.95;
+        if k == 1 {
+            draw_4pt_star(pixmap, ss, x, y, 3.0 * scale, with_alpha(gold, a));
+        } else {
+            let s = 2.1 * scale;
+            draw_line(pixmap, ss, x - s, y, x + s, y, 1.25, with_alpha(green, a));
+            draw_line(pixmap, ss, x, y - s, x, y + s, 1.25, with_alpha(green, a));
+        }
+    }
+}
+
+fn draw_sylphy_heal_fx(pixmap: &mut Pixmap, ss: f32, cx: f32, bottom_y: f32, draw_h: f32, timer: f32) {
+    let scale = draw_h / 31.0;
+    let green = hex_color("#34d399");
+    let gold = hex_color("#fde68a");
+    let pulse = 0.85 + 0.15 * (timer * 4.0).sin();
+
+    // Soft vertical jade-gold healing light column behind Sylphy
+    let mut beam = PathBuilder::new();
+    beam.move_to(cx - 8.5 * scale, bottom_y);
+    beam.line_to(cx - 11.0 * scale, (bottom_y - draw_h * 1.15).max(2.0));
+    beam.line_to(cx + 11.0 * scale, (bottom_y - draw_h * 1.15).max(2.0));
+    beam.line_to(cx + 8.5 * scale, bottom_y);
+    beam.close();
+    fill_path(pixmap, ss, &beam, with_alpha(green, 0.14 * pulse));
+
+    // Expanding lotus halo ring at her feet
+    draw_ellipse_fill(pixmap, ss, cx, bottom_y - 1.0, 14.5 * scale * pulse, 3.2 * scale, with_alpha(green, 0.30));
+    draw_ellipse_stroke(pixmap, ss, cx, bottom_y - 1.0, 14.5 * scale * pulse, 3.2 * scale, 1.3, with_alpha(gold, 0.78));
+
+    // Rising glowing healing "+" crosses & golden 4-point stars
+    for k in 0..6 {
+        let u = (timer * 0.65 + k as f32 * 0.167).fract();
+        let x = cx + ((k as f32 * 1.7 + timer * 1.6).sin()) * 12.5 * scale;
+        let y = (bottom_y - 3.0 - u * (draw_h * 1.12)).max(4.0);
+        let a = (u * std::f32::consts::PI).sin();
+        if k % 2 == 0 {
+            let s = 2.6 * scale;
+            draw_line(pixmap, ss, x - s, y, x + s, y, 1.45, with_alpha(green, a));
+            draw_line(pixmap, ss, x, y - s, x, y + s, 1.45, with_alpha(green, a));
+        } else {
+            draw_4pt_star(pixmap, ss, x, y, 3.2 * scale, with_alpha(gold, a));
+        }
+    }
+}
+
+fn draw_sylphy_barrier_fx(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, timer: f32) {
+    let teal = hex_color("#34d399");
+    let mint = hex_color("#a7f3d0");
+    let pulse = 1.0 + (timer * 4.8).sin() * 0.04;
+    let rr = r * pulse;
+
+    // Faceted translucent hexagonal barrier dome
+    let mut hex = PathBuilder::new();
+    for i in 0..6 {
+        let ang = timer * 0.45 + i as f32 * (std::f32::consts::TAU / 6.0);
+        let px = cx + ang.cos() * rr;
+        let py = cy + ang.sin() * rr * 0.92;
+        if i == 0 {
+            hex.move_to(px, py);
+        } else {
+            hex.line_to(px, py);
+        }
+    }
+    hex.close();
+    fill_path(pixmap, ss, &hex, with_alpha(teal, 0.14));
+    stroke_path(pixmap, ss, &hex, 1.65, with_alpha(teal, 0.85));
+
+    // Counter-rotating crisp white-mint energy arcs + deflection glint star
+    let ang1 = timer * 3.8;
+    let ang2 = -timer * 2.8 + 1.2;
+    draw_arc_stroke(pixmap, ss, cx, cy, rr * 0.84, ang1, ang1 + 1.5, 1.35, with_alpha(Color::WHITE, 0.85));
+    draw_arc_stroke(pixmap, ss, cx, cy, rr * 1.06, ang2, ang2 + 1.1, 1.1, with_alpha(mint, 0.72));
+    let gx = cx + ang1.cos() * rr * 0.84;
+    let gy = cy + ang1.sin() * rr * 0.84;
+    draw_4pt_star(pixmap, ss, gx, gy, 3.4, with_alpha(Color::WHITE, 0.92));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_roxy_cumulonimbus_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let cloud_x = cx + dir * 15.5 * scale;
+    let cloud_y = (bottom_y - draw_h - 4.0 * scale).max(6.2);
+    let fade = (progress * std::f32::consts::PI).sin().powf(0.3);
+
+    // Layered dark indigo-slate thundercloud with glowing electric-cyan underside!
+    let dark = with_alpha(hex_color("#1e293b"), fade * 0.94);
+    let mid = with_alpha(hex_color("#334155"), fade * 0.92);
+    let hi = with_alpha(hex_color("#64748b"), fade * 0.82);
+    draw_ellipse_fill(pixmap, ss, cloud_x, cloud_y + 2.4 * scale, 9.5 * scale, 2.2 * scale, with_alpha(hex_color("#38bdf8"), fade * 0.45));
+    draw_circle_fill(pixmap, ss, cloud_x - 6.2 * scale, cloud_y + 1.0 * scale, 3.8 * scale, dark);
+    draw_circle_fill(pixmap, ss, cloud_x + 6.2 * scale, cloud_y + 1.0 * scale, 3.6 * scale, hi);
+    draw_circle_fill(pixmap, ss, cloud_x - 1.5 * scale, cloud_y - 1.0 * scale, 4.8 * scale, mid);
+    draw_circle_fill(pixmap, ss, cloud_x + 2.6 * scale, cloud_y - 0.5 * scale, 4.2 * scale, mid);
+
+    // Diagonal silver-blue rain streaks
+    if progress > 0.16 {
+        let rain = with_alpha(hex_color("#7dd3fc"), fade * 0.82);
+        for k in 0..5 {
+            let u = (timer * 4.4 + k as f32 * 0.21).fract();
+            let rx = cloud_x + (k as f32 - 2.0) * 3.4 * scale;
+            let ry = cloud_y + 3.2 * scale + u * (draw_h * 0.82);
+            draw_line(pixmap, ss, rx, ry, rx - 1.2 * scale, ry + 3.8 * scale, 1.0, rain);
+        }
+    }
+
+    // 2-stage branching jagged golden-white + electric-cyan lightning strikes + ground shockwave!
+    let bolt_flash = if (0.34..=0.52).contains(&progress) {
+        1.0 - ((progress - 0.43).abs() / 0.09).min(1.0)
+    } else if (0.58..=0.80).contains(&progress) {
+        1.0 - ((progress - 0.69).abs() / 0.11).min(1.0)
+    } else {
+        0.0
+    };
+    if bolt_flash > 0.05 {
+        let mut pb = PathBuilder::new();
+        let p1x = cloud_x + dir * 3.4 * scale;
+        let p1y = cloud_y + draw_h * 0.30;
+        let p2x = cloud_x - dir * 2.4 * scale;
+        let p2y = cloud_y + draw_h * 0.58;
+        let gx = cloud_x + dir * 2.0 * scale;
+        pb.move_to(cloud_x, cloud_y + 2.2 * scale);
+        pb.line_to(p1x, p1y);
+        pb.line_to(p2x, p2y);
+        pb.line_to(gx, bottom_y - 0.8);
+        stroke_path(pixmap, ss, &pb, 3.8 * scale, with_alpha(hex_color("#38bdf8"), bolt_flash * 0.85));
+        stroke_path(pixmap, ss, &pb, 1.7 * scale, with_alpha(hex_color("#fef08a"), bolt_flash));
+        stroke_path(pixmap, ss, &pb, 0.85 * scale, with_alpha(Color::WHITE, bolt_flash));
+
+        // Crisp side fork branch
+        let mut fork = PathBuilder::new();
+        fork.move_to(p1x, p1y);
+        fork.line_to(p1x + dir * 4.5 * scale, p1y + 6.5 * scale);
+        stroke_path(pixmap, ss, &fork, 1.6 * scale, with_alpha(hex_color("#7dd3fc"), bolt_flash * 0.9));
+
+        // Ground impact flash ring + star
+        draw_ellipse_stroke(
+            pixmap,
+            ss,
+            gx,
+            bottom_y - 0.5,
+            (4.5 + (1.0 - bolt_flash) * 7.5) * scale,
+            2.4 * scale,
+            1.35,
+            with_alpha(hex_color("#fef08a"), bolt_flash * 0.92),
+        );
+        draw_4pt_star(pixmap, ss, gx, bottom_y - 1.5, 4.5 * scale * bolt_flash, with_alpha(Color::WHITE, bolt_flash));
+    }
+}
+
+fn draw_roxy_icicle_sigil_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let sx = cx + dir * 13.5 * scale;
+    let sy = bottom_y - draw_h * 0.56;
+    let pulse = 0.88 + 0.12 * (timer * 10.0).sin();
+    // Crisp glowing frost casting ring + snowflake cross in front of staff
+    draw_ellipse_stroke(pixmap, ss, sx, sy, 2.8 * scale * pulse, 7.2 * scale * pulse, 1.45, with_alpha(hex_color("#38bdf8"), 0.92));
+    draw_ellipse_stroke(pixmap, ss, sx, sy, 1.6 * scale, 4.5 * scale, 0.9, with_alpha(Color::WHITE, 0.9));
+    draw_4pt_star(pixmap, ss, sx, sy, 3.6 * scale * pulse, with_alpha(hex_color("#bae6fd"), 0.9));
+}
+
+fn draw_roxy_hat_blink_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let a = (progress * std::f32::consts::PI).sin().powf(0.35);
+    let bx = cx + dir * 11.5 * scale;
+    let by = (bottom_y - draw_h - 1.5 * scale).max(6.5);
+    // Cute compact speech pill with animated "..." dots
+    draw_ellipse_fill(pixmap, ss, bx, by, 7.2 * scale, 4.0 * scale, with_alpha(hex_color("#1e293b"), a * 0.82));
+    draw_ellipse_stroke(pixmap, ss, bx, by, 7.2 * scale, 4.0 * scale, 1.0, with_alpha(hex_color("#60a5fa"), a * 0.9));
+    for k in 0..3 {
+        let lit = progress > 0.16 + k as f32 * 0.16;
+        draw_circle_fill(
+            pixmap,
+            ss,
+            bx + (k as f32 - 1.0) * 3.2 * scale,
+            by,
+            1.15 * scale,
+            with_alpha(hex_color("#bae6fd"), if lit { a } else { a * 0.25 }),
+        );
+    }
+    // Cute tiny blue anime sweatdrop beside cheek
+    let sw_x = cx - dir * 9.5 * scale;
+    let sw_y = (bottom_y - draw_h * 0.84 + progress * 2.5 * scale).max(5.5);
+    let mut pb = PathBuilder::new();
+    pb.move_to(sw_x, sw_y - 2.4 * scale);
+    pb.quad_to(sw_x + 2.0 * scale, sw_y + 0.5 * scale, sw_x, sw_y + 2.0 * scale);
+    pb.quad_to(sw_x - 2.0 * scale, sw_y + 0.5 * scale, sw_x, sw_y - 2.4 * scale);
+    pb.close();
+    fill_path(pixmap, ss, &pb, with_alpha(hex_color("#38bdf8"), a * 0.9));
+}
+
+fn draw_roxy_magic_circle(pixmap: &mut Pixmap, ss: f32, cx: f32, bottom_y: f32, draw_h: f32, timer: f32) {
+    let scale = draw_h / 31.0;
+    let blue = hex_color("#3b82f6");
+    let cyan = hex_color("#7dd3fc");
+    let rx = 16.5 * scale;
+    let ry = 4.0 * scale;
+    let cy = bottom_y - 0.8;
+
+    // Ground isometric sapphire magic circle + inscribed rotating 6-point hexagram!
+    draw_ellipse_fill(pixmap, ss, cx, cy, rx, ry, with_alpha(blue, 0.20));
+    draw_ellipse_stroke(pixmap, ss, cx, cy, rx, ry, 1.6, with_alpha(blue, 0.92));
+    draw_ellipse_stroke(pixmap, ss, cx, cy, rx * 0.72, ry * 0.72, 1.05, with_alpha(cyan, 0.88));
+    for tri in 0..2 {
+        let mut pb = PathBuilder::new();
+        for i in 0..3 {
+            let a = timer * 1.8 + tri as f32 * (std::f32::consts::PI / 3.0) + i as f32 * (std::f32::consts::TAU / 3.0);
+            let px = cx + a.cos() * rx * 0.92;
+            let py = cy + a.sin() * ry * 0.92;
+            if i == 0 {
+                pb.move_to(px, py);
+            } else {
+                pb.line_to(px, py);
+            }
+        }
+        pb.close();
+        stroke_path(pixmap, ss, &pb, 1.0, with_alpha(cyan, 0.82));
+    }
+
+    // Twin spiraling translucent water ribbons + glowing mana pearls rising around Roxy (back half)
+    for k in 0..2 {
+        let u = (timer * 0.85 + k as f32 * 0.5).fract();
+        let a = timer * 4.8 + k as f32 * std::f32::consts::PI;
+        let px = cx + a.cos() * rx * 0.78;
+        let py = (cy - u * draw_h * 0.98).max(4.0);
+        let op = (u * std::f32::consts::PI).sin();
+        draw_circle_fill(pixmap, ss, px, py, 1.7 * scale, with_alpha(cyan, op * 0.85));
+    }
+}
+
+fn draw_roxy_magic_circle_fg(pixmap: &mut Pixmap, ss: f32, cx: f32, bottom_y: f32, draw_h: f32, timer: f32) {
+    let scale = draw_h / 31.0;
+    let cyan = hex_color("#bae6fd");
+    let rx = 15.5 * scale;
+    let cy = bottom_y - 1.0;
+    // Front orbiting glowing sapphire mana pearls sweeping IN FRONT of Roxy's lower robe!
+    for k in 0..3 {
+        let u = (timer * 0.85 + k as f32 * 0.33 + 0.16).fract();
+        let a = timer * 5.0 + k as f32 * (std::f32::consts::TAU / 3.0);
+        if a.sin() > -0.15 {
+            let px = cx + a.cos() * rx * 0.82;
+            let py = (cy - u * draw_h * 0.78).max(6.0);
+            let op = (u * std::f32::consts::PI).sin();
+            draw_circle_fill(pixmap, ss, px, py, 1.9 * scale, with_alpha(cyan, op * 0.95));
+            draw_circle_fill(pixmap, ss, px, py, 0.85 * scale, with_alpha(Color::WHITE, op));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rudeus_stone_cannon_charge_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let mx = cx + dir * 13.8 * scale;
+    let my = bottom_y - draw_h * 0.50;
+    if progress < 0.42 {
+        // Voiceless spinning compressed rock drill charging right at staff tip!
+        let c = (progress / 0.42).clamp(0.0, 1.0);
+        let r = (2.0 + c * 3.0) * scale;
+        // Converging golden mana compression ring
+        draw_circle_stroke(
+            pixmap,
+            ss,
+            mx,
+            my,
+            (9.5 - c * 5.2) * scale,
+            1.2,
+            with_alpha(hex_color("#fbbf24"), c * 0.85),
+        );
+        draw_circle_fill(pixmap, ss, mx, my, r, with_alpha(hex_color("#785233"), 0.95));
+        draw_circle_stroke(pixmap, ss, mx, my, r, 1.15, with_alpha(hex_color("#f59e0b"), 0.95));
+        let ang = timer * 14.0;
+        draw_arc_stroke(pixmap, ss, mx, my, r * 1.25, ang, ang + 1.8, 1.2, with_alpha(Color::WHITE, c * 0.9));
+    } else if progress <= 0.68 {
+        // Explosive Mach muzzle blast ring + golden star flash on launch!
+        let u = ((progress - 0.42) / 0.26).clamp(0.0, 1.0);
+        let fade = 1.0 - u;
+        draw_ellipse_stroke(
+            pixmap,
+            ss,
+            mx,
+            my,
+            (2.2 + u * 2.5) * scale,
+            (5.5 + u * 5.5) * scale,
+            1.6 * fade + 0.5,
+            with_alpha(hex_color("#fde68a"), fade * 0.95),
+        );
+        draw_4pt_star(pixmap, ss, mx, my, 5.8 * scale * fade, with_alpha(Color::WHITE, fade));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rudeus_foresight_eye_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    if progress < 0.56 {
+        let a = (progress / 0.56 * std::f32::consts::PI).sin().powf(0.45);
+        let ex = cx + dir * 13.0 * scale;
+        let ey = (bottom_y - draw_h * 0.78).max(7.5);
+        let rx = 6.2 * scale;
+        let ry = 3.6 * scale;
+        // Expanding emerald prediction halo ring
+        let ring_u = (timer * 2.2).fract();
+        draw_circle_stroke(
+            pixmap,
+            ss,
+            ex,
+            ey,
+            (5.0 + ring_u * 6.5) * scale,
+            1.0,
+            with_alpha(hex_color("#10b981"), (1.0 - ring_u) * a * 0.85),
+        );
+        // Almond Demon Eye silhouette
+        let mut eye = PathBuilder::new();
+        eye.move_to(ex - rx, ey);
+        eye.quad_to(ex, ey - ry * 1.45, ex + rx, ey);
+        eye.quad_to(ex, ey + ry * 1.45, ex - rx, ey);
+        eye.close();
+        fill_path(pixmap, ss, &eye, with_alpha(hex_color("#064e3b"), a * 0.88));
+        stroke_path(pixmap, ss, &eye, 1.35 * scale, with_alpha(hex_color("#34d399"), a));
+        // Radiant emerald-gold iris + vertical slit pupil
+        draw_circle_fill(pixmap, ss, ex, ey, 2.5 * scale, with_alpha(hex_color("#10b981"), a));
+        draw_circle_stroke(pixmap, ss, ex, ey, 2.5 * scale, 0.9, with_alpha(hex_color("#fbbf24"), a));
+        draw_tapered_lance(pixmap, ss, ex, ey - 2.3 * scale, ex, ey + 2.3 * scale, 0.75 * scale, with_alpha(Color::WHITE, a));
+    }
+}
+
+fn draw_quagmire_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+) {
+    let scale = draw_h / 31.0;
+    let grow = (progress * std::f32::consts::PI).sin().powf(0.32);
+    let rx = 19.5 * scale * grow;
+    let ry = 4.0 * scale * grow;
+    // Deep swirling dark-earth bog vortex with amber shock rim
+    draw_ellipse_fill(pixmap, ss, cx, bottom_y + 0.2, rx, ry, with_alpha(hex_color("#452c16"), 0.88));
+    draw_ellipse_stroke(pixmap, ss, cx, bottom_y + 0.2, rx, ry, 1.3, with_alpha(hex_color("#d97706"), 0.75 * grow));
+    draw_ellipse_stroke(pixmap, ss, cx, bottom_y + 0.2, rx * 0.65, ry * 0.65, 1.1, with_alpha(hex_color("#92643a"), 0.88));
+    // Popping mud bubbles & splashing droplets
+    for k in 0..5 {
+        let u = (timer * 2.8 + k as f32 * 0.21).fract();
+        let bx = cx + (k as f32 - 2.0) * rx * 0.36;
+        let by = bottom_y - 0.5 - u * 6.5 * scale;
+        draw_circle_fill(pixmap, ss, bx, by, (1.6 - u * 0.7) * scale, with_alpha(hex_color("#b48352"), (1.0 - u) * 0.95));
+        draw_circle_stroke(pixmap, ss, bx, by, (1.9 - u * 0.6) * scale, 0.9, with_alpha(hex_color("#fde68a"), (1.0 - u) * 0.75));
+    }
+}
+
+fn draw_earth_pillar(pixmap: &mut Pixmap, ss: f32, cx: f32, bottom_y: f32, h: f32, scale: f32) {
+    let w = 13.5 * scale;
+    // Craggy faceted stone pillar with sunlit highlight bevel & crack lines
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - w * 0.56, bottom_y);
+    pb.line_to(cx - w * 0.44, bottom_y - h);
+    pb.line_to(cx + w * 0.44, bottom_y - h);
+    pb.line_to(cx + w * 0.56, bottom_y);
+    pb.close();
+    fill_path(pixmap, ss, &pb, hex_color("#7c5c3d"));
+    stroke_path(pixmap, ss, &pb, 1.2, hex_color("#3d2b1a"));
+    // Bright top bevel & inner rock fracture facets
+    draw_line(pixmap, ss, cx - w * 0.38, bottom_y - h + 1.2, cx + w * 0.38, bottom_y - h + 1.2, 1.5, hex_color("#e7d3b8"));
+    draw_line(pixmap, ss, cx - w * 0.12, bottom_y - h * 0.82, cx + w * 0.16, bottom_y - h * 0.48, 1.0, hex_color("#4a3724"));
+    draw_line(pixmap, ss, cx + w * 0.16, bottom_y - h * 0.48, cx - w * 0.08, bottom_y - h * 0.20, 1.0, hex_color("#4a3724"));
+    // Ground upheaval dust puffs & stone chips at base
+    for side in [-1.0f32, 1.0] {
+        draw_circle_fill(
+            pixmap,
+            ss,
+            cx + side * (w * 0.62),
+            bottom_y - 1.8 * scale,
+            2.6 * scale,
+            with_alpha(hex_color("#d6bfa3"), 0.72),
+        );
+        draw_circle_fill(
+            pixmap,
+            ss,
+            cx + side * (w * 0.78),
+            bottom_y - 4.2 * scale,
+            1.4 * scale,
+            hex_color("#8b6b4a"),
+        );
+    }
+}
+
+fn draw_eris_sword_of_light_trail_bg(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+) {
+    // Drawn BEHIND Eris so the supersonic speed trail never covers her face!
+    let scale = draw_h / 31.0;
+    let mid_y = bottom_y - draw_h * 0.48;
+    let u = ((progress - 0.40) / 0.46).clamp(0.0, 1.0);
+    let fade = (1.0 - u).powf(0.65);
+    let tail_x = cx - dir * (26.0 + u * 14.0) * scale;
+    let head_x = cx + dir * 6.0 * scale;
+
+    // Razor-tapered crimson supersonic wake
+    draw_tapered_lance(
+        pixmap,
+        ss,
+        tail_x,
+        mid_y,
+        head_x,
+        mid_y - 0.8 * scale,
+        2.6 * scale * fade,
+        with_alpha(hex_color("#ef4444"), fade * 0.78),
+    );
+    // Crisp white-gold light-speed core
+    draw_tapered_lance(
+        pixmap,
+        ss,
+        tail_x + dir * 5.0 * scale,
+        mid_y,
+        head_x,
+        mid_y - 0.8 * scale,
+        1.05 * scale * fade,
+        with_alpha(Color::WHITE, fade * 0.92),
+    );
+    // Expanding translucent sonic boom ring cleanly behind her
+    draw_ellipse_stroke(
+        pixmap,
+        ss,
+        cx - dir * (9.5 + u * 9.0) * scale,
+        mid_y,
+        1.9 * scale,
+        (5.0 + u * 5.5) * scale,
+        1.1,
+        with_alpha(hex_color("#fca5a5"), fade * 0.82),
+    );
+}
+
+fn draw_eris_sword_of_light_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    if (0.28..0.40).contains(&progress) {
+        // Iaido draw glint 4-point star right at waist hilt (never on face!)
+        let g = 1.0 - ((progress - 0.34).abs() / 0.06).min(1.0);
+        let gx = cx - dir * 1.2 * scale;
+        let gy = bottom_y - draw_h * 0.34;
+        let r = 5.6 * scale * g;
+        draw_tapered_lance(pixmap, ss, gx - r, gy, gx + r, gy, 0.9 * scale * g, with_alpha(Color::WHITE, g));
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            gx,
+            gy - r,
+            gx,
+            gy + r,
+            0.9 * scale * g,
+            with_alpha(hex_color("#fbbf24"), g),
+        );
+    } else if (0.40..=0.80).contains(&progress) {
+        // Razor-sharp forward light-blade flash strictly AHEAD of her extended sword tip!
+        let u = ((progress - 0.40) / 0.40).clamp(0.0, 1.0);
+        let fade = (1.0 - u).powf(0.65);
+        let tip_x = cx + dir * 14.2 * scale;
+        let tip_y = bottom_y - draw_h * 0.50;
+        let end_x = tip_x + dir * (13.5 + u * 5.0) * scale;
+        let end_y = tip_y - 2.6 * scale;
+
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            tip_x - dir * 1.5 * scale,
+            tip_y + 0.4 * scale,
+            end_x,
+            end_y,
+            2.2 * scale * fade,
+            with_alpha(hex_color("#ef4444"), fade * 0.88),
+        );
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            tip_x - dir * 0.8 * scale,
+            tip_y + 0.2 * scale,
+            end_x,
+            end_y,
+            0.95 * scale * fade,
+            with_alpha(Color::WHITE, fade),
+        );
+        // Tiny crisp impact star right at the sword tip
+        let sr = 4.2 * scale * fade;
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            tip_x - sr,
+            tip_y,
+            tip_x + sr,
+            tip_y,
+            0.7 * scale * fade,
+            with_alpha(Color::WHITE, fade * 0.9),
+        );
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            tip_x,
+            tip_y - sr,
+            tip_x,
+            tip_y + sr,
+            0.7 * scale * fade,
+            with_alpha(hex_color("#fde68a"), fade * 0.9),
+        );
+    }
+}
+
+fn draw_eris_maddog_combo_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let beat_idx = ((progress * 3.0).floor() as i32).clamp(0, 2);
+    let beat_t = (progress * 3.0).fract();
+    // Instant fiery attack + slow lingering slash trail so every cut is unmistakable!
+    let fade = if beat_t < 0.14 {
+        (beat_t / 0.14).clamp(0.0, 1.0)
+    } else {
+        (1.0 - (beat_t - 0.14) / 0.86).clamp(0.0, 1.0).powf(0.62)
+    };
+    let reach = 0.84 + 0.24 * beat_t;
+    let mid_y = bottom_y - draw_h * 0.50;
+    let crimson = hex_color("#dc2626");
+    let scarlet = hex_color("#ef4444");
+    let flame = hex_color("#fb923c");
+    let gold = hex_color("#fef08a");
+
+    // Tightly anchored right at Eris's sword swing radius so slashes stay vivid & never clip off-stage
+    let tip_x = cx + dir * 9.0 * scale;
+
+    if beat_idx == 2 {
+        // Beat 2: Blazing Crimson X-Cross Finisher + horizontal flash dash needles + shock ring!
+        let active_t = ((beat_t - 0.16) / 0.84).clamp(0.0, 1.0);
+        if active_t <= 0.01 {
+            return;
+        }
+        let f2 = if active_t < 0.15 {
+            active_t / 0.15
+        } else {
+            (1.0 - (active_t - 0.15) / 0.85).powf(0.58)
+        };
+        let r2 = 0.82 + 0.34 * active_t;
+        let xc = tip_x + dir * (4.2 * r2) * scale;
+        let dx = 8.4 * r2 * scale;
+        let dy = 9.6 * r2 * scale;
+
+        // Trailing crimson dash speed-lances behind Eris
+        for k in 0..3 {
+            let ly = mid_y + (k as f32 - 1.0) * 5.2 * scale;
+            draw_tapered_lance(
+                pixmap,
+                ss,
+                cx - dir * (22.0 - k as f32 * 3.0) * scale,
+                ly,
+                cx + dir * 4.0 * scale,
+                ly,
+                1.5 * scale * f2,
+                with_alpha(scarlet, f2 * 0.72),
+            );
+        }
+
+        // Expanding fiery impact ring behind X-cross
+        draw_ellipse_stroke(
+            pixmap,
+            ss,
+            xc,
+            mid_y,
+            (3.5 + active_t * 10.5) * scale,
+            (3.5 + active_t * 10.5) * scale,
+            1.35 * scale,
+            with_alpha(flame, f2 * 0.78),
+        );
+
+        // Giant double-layered X-Cross slash blades
+        for (ax, ay, bx, by) in [
+            (xc - dx, mid_y - dy, xc + dx, mid_y + dy),
+            (xc + dx, mid_y - dy, xc - dx, mid_y + dy),
+        ] {
+            draw_tapered_lance(pixmap, ss, ax, ay, bx, by, 3.0 * scale * f2, with_alpha(crimson, f2 * 0.82));
+            draw_tapered_lance(pixmap, ss, ax, ay, bx, by, 1.8 * scale * f2, with_alpha(flame, f2 * 0.92));
+            draw_tapered_lance(pixmap, ss, ax, ay, bx, by, 0.95 * scale * f2, with_alpha(Color::WHITE, f2));
+        }
+        // Central diamond impact star
+        draw_4pt_star(pixmap, ss, xc, mid_y, 5.2 * scale * f2, with_alpha(gold, f2));
+        draw_4pt_star(pixmap, ss, xc, mid_y, 2.8 * scale * f2, with_alpha(Color::WHITE, f2));
+    } else if beat_idx == 0 {
+        // Beat 0: Sweeping Rising Diagonal Crimson Crescent (low -> high) + flying slash streaks!
+        let active_t = ((beat_t - 0.14) / 0.86).clamp(0.0, 1.0);
+        if active_t <= 0.01 {
+            return;
+        }
+        let x0 = tip_x - dir * 3.5 * scale;
+        let y0 = bottom_y - 2.2 * scale;
+        let x1 = tip_x + dir * 2.5 * scale;
+        let y1 = (mid_y - 11.5 * reach * scale).max(4.5);
+
+        draw_tapered_crescent(
+            pixmap,
+            ss,
+            x0,
+            y0,
+            tip_x + dir * 13.8 * reach * scale,
+            mid_y + 0.5 * scale,
+            tip_x + dir * 6.8 * reach * scale,
+            mid_y + 0.8 * scale,
+            x1,
+            y1,
+            with_alpha(crimson, fade * 0.92),
+        );
+        draw_tapered_crescent(
+            pixmap,
+            ss,
+            tip_x - dir * 1.8 * scale,
+            bottom_y - 4.0 * scale,
+            tip_x + dir * 13.2 * reach * scale,
+            mid_y + 0.3 * scale,
+            tip_x + dir * 9.0 * reach * scale,
+            mid_y + 0.5 * scale,
+            tip_x + dir * 2.2 * scale,
+            (mid_y - 9.8 * reach * scale).max(5.5),
+            with_alpha(flame, fade * 0.94),
+        );
+        draw_tapered_crescent(
+            pixmap,
+            ss,
+            tip_x - dir * 0.8 * scale,
+            bottom_y - 5.2 * scale,
+            tip_x + dir * 12.6 * reach * scale,
+            mid_y + 0.2 * scale,
+            tip_x + dir * 10.6 * reach * scale,
+            mid_y + 0.3 * scale,
+            tip_x + dir * 2.0 * scale,
+            (mid_y - 8.5 * reach * scale).max(6.0),
+            with_alpha(Color::WHITE, fade * 0.98),
+        );
+        // Sharp upward slash spark streaks
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            tip_x + dir * 5.0 * scale,
+            mid_y + 3.0 * scale,
+            tip_x + dir * 13.5 * scale,
+            (mid_y - 8.0 * scale).max(5.0),
+            1.0 * scale * fade,
+            with_alpha(gold, fade * 0.9),
+        );
+    } else {
+        // Beat 1: Blazing Airborne Overhead Cleave + Ground Impact Shockwave Ring!
+        let x0 = tip_x + dir * 2.0 * scale;
+        let y0 = (mid_y - 12.0 * reach * scale).max(4.5);
+        let x1 = tip_x - dir * 2.6 * scale;
+        let y1 = bottom_y - 1.2 * scale;
+
+        draw_tapered_crescent(
+            pixmap,
+            ss,
+            x0,
+            y0,
+            tip_x + dir * 14.5 * reach * scale,
+            mid_y + 1.0 * scale,
+            tip_x + dir * 7.2 * reach * scale,
+            mid_y + 0.8 * scale,
+            x1,
+            y1,
+            with_alpha(crimson, fade * 0.94),
+        );
+        draw_tapered_crescent(
+            pixmap,
+            ss,
+            tip_x + dir * 2.2 * scale,
+            (mid_y - 10.2 * reach * scale).max(5.5),
+            tip_x + dir * 13.9 * reach * scale,
+            mid_y + 0.9 * scale,
+            tip_x + dir * 9.5 * reach * scale,
+            mid_y + 0.7 * scale,
+            tip_x - dir * 1.2 * scale,
+            bottom_y - 2.6 * scale,
+            with_alpha(flame, fade * 0.95),
+        );
+        draw_tapered_crescent(
+            pixmap,
+            ss,
+            tip_x + dir * 2.0 * scale,
+            (mid_y - 8.6 * reach * scale).max(6.0),
+            tip_x + dir * 13.3 * reach * scale,
+            mid_y + 0.8 * scale,
+            tip_x + dir * 11.2 * reach * scale,
+            mid_y + 0.6 * scale,
+            tip_x - dir * 0.4 * scale,
+            bottom_y - 3.6 * scale,
+            with_alpha(Color::WHITE, fade * 0.98),
+        );
+
+        // Fiery ground impact shockwave ring when overhead cleave slams down!
+        if beat_t >= 0.34 {
+            let imp = ((beat_t - 0.34) / 0.66).clamp(0.0, 1.0);
+            let ix = tip_x + dir * 5.5 * scale;
+            draw_ellipse_stroke(
+                pixmap,
+                ss,
+                ix,
+                bottom_y - 0.6,
+                (3.5 + imp * 11.5) * scale,
+                (1.4 + imp * 2.4) * scale,
+                1.5 * scale,
+                with_alpha(flame, (1.0 - imp) * 0.92),
+            );
+            draw_4pt_star(
+                pixmap,
+                ss,
+                ix,
+                bottom_y - 2.0 * scale,
+                3.6 * scale * (1.0 - imp),
+                with_alpha(gold, (1.0 - imp) * 0.95),
+            );
+        }
+    }
+}
+
+fn draw_eris_touki_fx(pixmap: &mut Pixmap, ss: f32, cx: f32, bottom_y: f32, draw_h: f32, timer: f32) {
+    // Back layer: subtle translucent battle-aura halo + ground pressure shock ring (NOT a solid orange wall!)
+    let scale = draw_h / 31.0;
+    let red = hex_color("#dc2626");
+    let orange = hex_color("#f97316");
+
+    let shock_u = (timer * 1.9).fract();
+    draw_ellipse_stroke(
+        pixmap,
+        ss,
+        cx,
+        bottom_y - 0.6,
+        (9.0 + shock_u * 12.0) * scale,
+        (2.0 + shock_u * 2.2) * scale,
+        1.4,
+        with_alpha(orange, (1.0 - shock_u) * 0.85),
+    );
+
+    // Soft translucent crimson silhouette aura hugging behind her flanks
+    for side in [-1.0f32, 1.0] {
+        let phase = timer * 7.5 + if side > 0.0 { 1.4 } else { 0.0 };
+        let flicker = 0.76 + 0.24 * phase.sin().abs();
+        let bx = cx + side * 9.0 * scale;
+        let h = draw_h * 0.92 * flicker;
+        let sway = side * 2.2 * scale + phase.cos() * 1.6 * scale;
+        draw_flame_tongue(pixmap, ss, bx, bottom_y, 4.4 * scale, h, sway, with_alpha(red, 0.42));
+        draw_flame_tongue(pixmap, ss, bx, bottom_y, 2.4 * scale, h * 0.68, sway * 0.7, with_alpha(orange, 0.50));
+    }
+}
+
+fn draw_eris_touki_fg_fx(pixmap: &mut Pixmap, ss: f32, cx: f32, bottom_y: f32, draw_h: f32, timer: f32) {
+    // Foreground 3D Touki wrap: translucent fiery crimson-gold wisps curling IN FRONT of boots/flanks (face stays clear!)
+    let scale = draw_h / 31.0;
+    let red = hex_color("#ef4444");
+    let orange = hex_color("#fb923c");
+    let gold = hex_color("#fef08a");
+
+    // 4 crisp swirling foreground flame wisps around boots & flanks
+    for (idx, &(ox, h_fac, w_fac)) in [
+        (-10.5f32, 0.56f32, 2.5f32),
+        (-4.5, 0.34, 2.2),
+        (5.0, 0.36, 2.2),
+        (10.5, 0.58, 2.5),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let phase = timer * (8.5 + idx as f32 * 0.9) + idx as f32 * 1.5;
+        let flicker = 0.70 + 0.30 * phase.sin().abs();
+        let bx = cx + ox * scale;
+        let h = draw_h * h_fac * flicker;
+        let sway = -ox.signum() * 1.8 * scale + phase.cos() * 2.0 * scale;
+        draw_flame_tongue(pixmap, ss, bx, bottom_y + 0.5, w_fac * scale, h, sway, with_alpha(red, 0.58));
+        draw_flame_tongue(pixmap, ss, bx, bottom_y + 0.5, w_fac * 0.58 * scale, h * 0.68, sway * 0.8, with_alpha(orange, 0.76));
+        draw_flame_tongue(pixmap, ss, bx, bottom_y + 0.5, w_fac * 0.28 * scale, h * 0.40, sway * 0.6, with_alpha(gold, 0.88));
+    }
+
+    // Sweeping front Touki energy arc across her waist/boots + rising foreground ember glints
+    let u = (timer * 2.2).fract();
+    let arc_y = bottom_y - (3.5 + u * 11.0) * scale;
+    let arc_a = (u * std::f32::consts::PI).sin() * 0.78;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - 11.5 * scale, arc_y - 1.5 * scale);
+    pb.quad_to(cx, arc_y + 2.8 * scale, cx + 11.5 * scale, arc_y - 1.2 * scale);
+    stroke_path(pixmap, ss, &pb, 1.4, with_alpha(orange, arc_a));
+    stroke_path(pixmap, ss, &pb, 0.65, with_alpha(gold, arc_a));
+}
+
+fn draw_eris_tsundere_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let a = (progress * std::f32::consts::PI).sin().powf(0.35);
+    // Vivid pulsing crimson anime anger pop mark (💢) cleanly inside headroom
+    let pulse = 1.0 + (progress * 18.0).sin() * 0.14;
+    let ax = cx + dir * 10.5 * scale;
+    let ay = (bottom_y - draw_h - 1.5 * scale).max(6.2);
+    draw_anger_vein_mark(pixmap, ss, ax, ay, 3.8 * scale * pulse, a);
+
+    // Double foot-stomp ground shockwaves + fiery steam puffs
+    let beat = (progress * 2.0).fract();
+    if beat > 0.65 {
+        let u = (beat - 0.65) / 0.35;
+        draw_ellipse_stroke(
+            pixmap,
+            ss,
+            cx,
+            bottom_y - 0.4,
+            (7.0 + u * 10.0) * scale,
+            (1.6 + u * 1.8) * scale,
+            1.4,
+            with_alpha(hex_color("#ef4444"), (1.0 - u) * 0.9),
+        );
+    }
+    let puff_u = (progress * 2.0).fract();
+    let px = cx - dir * (9.5 + puff_u * 4.0) * scale;
+    let py = (bottom_y - draw_h * 0.86 - puff_u * 5.5 * scale).max(5.0);
+    draw_circle_fill(pixmap, ss, px, py, (2.2 + puff_u * 1.8) * scale, with_alpha(hex_color("#fca5a5"), (1.0 - puff_u) * 0.72));
+}
+
+fn draw_anger_vein_mark(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, alpha: f32) {
+    let col = with_alpha(hex_color("#ef4444"), alpha);
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx + dx * r, cy + dy * 0.38 * r);
+        pb.quad_to(cx + dx * 0.38 * r, cy + dy * 0.38 * r, cx + dx * 0.38 * r, cy + dy * r);
+        stroke_path(pixmap, ss, &pb, 1.65, col);
+    }
+}
+
+/* ================= LOW-LEVEL TINY-SKIA HELPERS ================= */
+
+#[allow(clippy::too_many_arguments)]
+fn draw_articulated_leg(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    root_x: f32,
+    root_y: f32,
+    sx: f32,
+    sy: f32,
+    hip_x: f32,
+    hip_y: f32,
+    scale: f32,
+    hip_angle: f32,
+    knee_bend: f32,
+    skin: Color,
+    boot: Color,
+) {
+    let thigh = 4.6 * scale;
+    let shin = 4.5 * scale;
+    let thick = 3.1 * scale;
+    let ink = 1.12 * scale;
+    let outline = hex_color("#251a15");
+
+    // Local coordinates before root flip/scale
+    let a1 = -hip_angle;
+    let kx = hip_x - a1.sin() * thigh;
+    let ky = hip_y + a1.cos() * thigh;
+    let a2 = a1 + knee_bend;
+    let fx = kx - a2.sin() * shin;
+    let fy = ky + a2.cos() * shin;
+
+    let map = |lx: f32, ly: f32| (root_x + lx * sx, root_y + ly * sy);
+    let (hx, hy) = map(hip_x, hip_y);
+    let (kx2, ky2) = map(kx, ky);
+    let (fx2, fy2) = map(fx, fy);
+
+    draw_line(pixmap, ss, hx, hy, kx2, ky2, thick + ink * 2.0, outline);
+    draw_line(pixmap, ss, hx, hy, kx2, ky2, thick, skin);
+    draw_line(pixmap, ss, kx2, ky2, fx2, fy2, thick * 0.92 + ink * 2.0, outline);
+    draw_line(pixmap, ss, kx2, ky2, fx2, fy2, thick * 0.92, boot);
+    draw_ellipse_fill(pixmap, ss, fx2 + sx * 1.1 * scale, fy2 + 0.5 * scale, 2.3 * scale, 1.45 * scale, outline);
+    draw_ellipse_fill(pixmap, ss, fx2 + sx * 1.1 * scale, fy2 + 0.5 * scale, 1.55 * scale, 0.95 * scale, boot);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sprite_transformed(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    src: &Pixmap,
+    cx: f32,
+    cy: f32,
+    draw_w: f32,
+    draw_h: f32,
+    sx: f32,
+    sy: f32,
+    rot_rad: f32,
+) {
+    draw_sprite_transformed_opacity(pixmap, ss, src, cx, cy, draw_w, draw_h, sx, sy, rot_rad, 1.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sprite_transformed_opacity(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    src: &Pixmap,
+    cx: f32,
+    cy: f32,
+    draw_w: f32,
+    draw_h: f32,
+    sx: f32,
+    sy: f32,
+    rot_rad: f32,
+    opacity: f32,
+) {
+    let img_sx = draw_w / src.width().max(1) as f32;
+    let img_sy = draw_h / src.height().max(1) as f32;
+    let ts = Transform::from_translate(-draw_w * 0.5, -draw_h * 0.5 + 1.0)
+        .pre_scale(img_sx, img_sy)
+        .post_rotate(rot_rad.to_degrees())
+        .post_scale(sx, sy)
+        .post_translate(cx, cy)
+        .post_scale(ss, ss);
+
+    pixmap.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &PixmapPaint {
+            opacity: opacity.clamp(0.0, 1.0),
+            blend_mode: tiny_skia::BlendMode::SourceOver,
+            quality: FilterQuality::Bilinear,
+        },
+        ts,
+        None,
+    );
+}
+
+/// Filled razor-sharp tapered crescent blade arc (needle tips at both ends, zero round blobs).
+#[allow(clippy::too_many_arguments)]
+fn draw_tapered_crescent(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    x0: f32,
+    y0: f32,
+    cx_outer: f32,
+    cy_outer: f32,
+    cx_inner: f32,
+    cy_inner: f32,
+    x1: f32,
+    y1: f32,
+    color: Color,
+) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.quad_to(cx_outer, cy_outer, x1, y1);
+    pb.quad_to(cx_inner, cy_inner, x0, y0);
+    pb.close();
+    fill_path(pixmap, ss, &pb, color);
+}
+
+/// Filled razor-sharp tapered needle/lance blade from (x0, y0) to (x1, y1).
+#[allow(clippy::too_many_arguments)]
+fn draw_tapered_lance(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    half_w: f32,
+    color: Color,
+) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 0.2 || half_w <= 0.08 {
+        return;
+    }
+    let nx = -dy / len * half_w;
+    let ny = dx / len * half_w;
+    let mx = x0 + dx * 0.54;
+    let my = y0 + dy * 0.54;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(mx + nx, my + ny);
+    pb.line_to(x1, y1);
+    pb.line_to(mx - nx, my - ny);
+    pb.close();
+    fill_path(pixmap, ss, &pb, color);
+}
+
+fn draw_line(pixmap: &mut Pixmap, ss: f32, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    stroke_path(pixmap, ss, &pb, width, color);
+}
+
+fn stroke_path(pixmap: &mut Pixmap, ss: f32, pb: &PathBuilder, width: f32, color: Color) {
+    let Some(path) = pb.clone().finish() else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    let stroke = Stroke {
+        width: width.max(0.4),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::from_scale(ss, ss), None);
+}
+
+fn fill_path(pixmap: &mut Pixmap, ss: f32, pb: &PathBuilder, color: Color) {
+    let Some(path) = pb.clone().finish() else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::from_scale(ss, ss), None);
+}
+
+fn draw_circle_fill(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, color: Color) {
+    if r <= 0.1 {
+        return;
+    }
+    let Some(path) = PathBuilder::from_circle(cx, cy, r) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::from_scale(ss, ss), None);
+}
+
+fn draw_circle_stroke(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, width: f32, color: Color) {
+    if r <= 0.1 {
+        return;
+    }
+    let Some(path) = PathBuilder::from_circle(cx, cy, r) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    let stroke = Stroke {
+        width: width.max(0.4),
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::from_scale(ss, ss), None);
+}
+
+fn draw_ellipse_fill(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, rx: f32, ry: f32, color: Color) {
+    if rx <= 0.1 || ry <= 0.1 {
+        return;
+    }
+    let Some(rect) = tiny_skia::Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0) else {
+        return;
+    };
+    let Some(path) = PathBuilder::from_oval(rect) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::from_scale(ss, ss), None);
+}
+
+fn draw_ellipse_stroke(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    width: f32,
+    color: Color,
+) {
+    if rx <= 0.1 || ry <= 0.1 {
+        return;
+    }
+    let Some(rect) = tiny_skia::Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0) else {
+        return;
+    };
+    let Some(path) = PathBuilder::from_oval(rect) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    let stroke = Stroke {
+        width: width.max(0.4),
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::from_scale(ss, ss), None);
+}
+
+fn draw_arc_stroke(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    a0: f32,
+    a1: f32,
+    width: f32,
+    color: Color,
+) {
+    let steps = 14;
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+        let x = cx + a.cos() * r;
+        let y = cy + a.sin() * r;
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    stroke_path(pixmap, ss, &pb, width, color);
+}
+
+fn crop_pixmap(src: &Pixmap, x: u32, y: u32, w: u32, h: u32) -> Option<Pixmap> {
+    if x + w > src.width() || y + h > src.height() || w == 0 || h == 0 {
+        return None;
+    }
+    let mut dst = Pixmap::new(w, h)?;
+    let sw = src.width() as usize;
+    let sdata = src.data();
+    let ddata = dst.data_mut();
+    for row in 0..h as usize {
+        let src_off = ((y as usize + row) * sw + x as usize) * 4;
+        let dst_off = row * (w as usize) * 4;
+        ddata[dst_off..dst_off + (w as usize) * 4]
+            .copy_from_slice(&sdata[src_off..src_off + (w as usize) * 4]);
+    }
+    Some(dst)
+}
+
+fn build_custom_actor(p: &CustomCharacterPack) -> Option<ActorSpec> {
+    let style = match p.style.as_str() {
+        "sylphy" => LoreStyle::Sylphy,
+        "roxy" => LoreStyle::Roxy,
+        "rudeus" => LoreStyle::Rudeus,
+        "eris" => LoreStyle::Eris,
+        _ => match p.archetype.as_str() {
+            "sword" => LoreStyle::GenericSword,
+            "mage" => LoreStyle::GenericMage,
+            _ => match p.signature_fx.as_str() {
+                "slash" => LoreStyle::GenericSword,
+                "wind" | "water" | "mana" => LoreStyle::GenericMage,
+                _ => LoreStyle::GenericGeneral,
+            },
+        },
+    };
+
+    let visual = match p.kind.as_str() {
+        "animated" => {
+            let url = p
+                .state_data_urls
+                .get("default")
+                .or_else(|| p.state_data_urls.get("run"))
+                .or_else(|| p.state_data_urls.values().next())?;
+            let bytes = decode_data_url_bytes(url)?;
+            let frames = decode_media_frames(&bytes);
+            if frames.is_empty() {
+                return None;
+            }
+            ActorVisual::Animated { frames }
+        }
+        "spritesheet" => {
+            let url = p.sheet_data_url.as_deref()?;
+            let bytes = decode_data_url_bytes(url)?;
+            let sheet = decode_png_sprite(&bytes)?;
+            let get_st = |k: &str| {
+                p.sprite_states
+                    .get(k)
+                    .or_else(|| p.sprite_states.get("run"))
+                    .map(|s| (s.row, s.frames.max(1)))
+                    .unwrap_or((0, 1))
+            };
+            ActorVisual::SpriteSheet {
+                sheet,
+                frame_w: p.frame_width.max(1),
+                frame_h: p.frame_height.max(1),
+                fps: p.fps.clamp(1, 60) as f32,
+                row_run: get_st("run"),
+                row_idle: get_st("idle"),
+                row_jump: get_st("jump"),
+                row_cast: get_st("cast"),
+            }
+        }
+        _ => {
+            let upper = p
+                .upper_data_url
+                .as_deref()
+                .and_then(decode_data_url_bytes)
+                .and_then(|b| decode_png_sprite(&b));
+            let full = p
+                .full_data_url
+                .as_deref()
+                .and_then(decode_data_url_bytes)
+                .and_then(|b| decode_png_sprite(&b));
+            if upper.is_none() && full.is_none() {
+                return None;
+            }
+            ActorVisual::Puppet {
+                upper,
+                full,
+                action_pose: None,
+            }
+        }
+    };
+
+    Some(ActorSpec {
+        id: p.id.clone(),
+        style,
+        hip_x: p.hip_x as f32,
+        hip_y: p.hip_y as f32,
+        upright_lean: 0.0,
+        leg_color: hex_color(&p.leg_color),
+        far_leg: hex_color(&p.far_leg_color),
+        boot: hex_color(&p.boot_color),
+        far_boot: hex_color(&p.far_boot_color),
+        glow: hex_color(&p.aura_color),
+        visual,
+    })
+}
+
+fn decode_data_url_bytes(url: &str) -> Option<Vec<u8>> {
+    let (_, b64) = url.split_once(",")?;
+    base64::engine::general_purpose::STANDARD.decode(b64).ok()
+}
+
+fn decode_png_sprite(bytes: &[u8]) -> Option<DecodedSprite> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    rgba_to_premul_pixmap(img.width(), img.height(), img.as_raw()).map(|pixmap| DecodedSprite { pixmap })
+}
+
+fn decode_media_frames(bytes: &[u8]) -> Vec<AnimatedFrame> {
+    // Try animated GIF first
+    if bytes.starts_with(b"GIF8") {
+        if let Ok(dec) = GifDecoder::new(Cursor::new(bytes)) {
+            if let Ok(frames) = dec.into_frames().collect_frames() {
+                let mut out = Vec::with_capacity(frames.len().min(60));
+                for f in frames.into_iter().take(60) {
+                    let (num, den) = f.delay().numer_denom_ms();
+                    let delay_sec = if den > 0 {
+                        (num as f32 / den as f32 / 1000.0).clamp(0.02, 1.0)
+                    } else {
+                        0.08
+                    };
+                    let rgba = f.into_buffer();
+                    if let Some(pm) = rgba_to_premul_pixmap(rgba.width(), rgba.height(), rgba.as_raw()) {
+                        out.push(AnimatedFrame { pixmap: pm, delay_sec });
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+    }
+    // Static PNG / WebP / JPEG fallback
+    if let Some(sp) = decode_png_sprite(bytes) {
+        return vec![AnimatedFrame {
+            pixmap: sp.pixmap,
+            delay_sec: 1.0,
+        }];
+    }
+    Vec::new()
+}
+
+pub fn rgba_to_premul_pixmap(w: u32, h: u32, raw_rgba: &[u8]) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(w, h)?;
+    let dst = pm.data_mut();
+    for (src_px, dst_px) in raw_rgba.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let a = src_px[3] as u16;
+        dst_px[0] = ((src_px[0] as u16 * a + 127) / 255) as u8;
+        dst_px[1] = ((src_px[1] as u16 * a + 127) / 255) as u8;
+        dst_px[2] = ((src_px[2] as u16 * a + 127) / 255) as u8;
+        dst_px[3] = src_px[3];
+    }
+    Some(pm)
+}
+
+pub fn pixmap_to_slint_image(pm: &Pixmap) -> Image {
+    let w = pm.width();
+    let h = pm.height();
+    // Un-premultiply cleanly for Slint Rgba8Pixel
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let dst = buf.make_mut_bytes();
+    for (src_px, dst_px) in pm.data().chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let a = src_px[3];
+        if a == 0 {
+            dst_px[0] = 0;
+            dst_px[1] = 0;
+            dst_px[2] = 0;
+            dst_px[3] = 0;
+        } else if a == 255 {
+            dst_px[0] = src_px[0];
+            dst_px[1] = src_px[1];
+            dst_px[2] = src_px[2];
+            dst_px[3] = 255;
+        } else {
+            let af = 255.0 / a as f32;
+            dst_px[0] = (src_px[0] as f32 * af).min(255.0) as u8;
+            dst_px[1] = (src_px[1] as f32 * af).min(255.0) as u8;
+            dst_px[2] = (src_px[2] as f32 * af).min(255.0) as u8;
+            dst_px[3] = a;
+        }
+    }
+    Image::from_rgba8(buf)
+}
+
+pub fn hex_color(hex: &str) -> Color {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() >= 6 {
+        let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(120);
+        let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(180);
+        let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(240);
+        Color::from_rgba8(r, g, b, 255)
+    } else {
+        Color::from_rgba8(56, 189, 248, 255)
+    }
+}
+
+fn with_alpha(c: Color, alpha: f32) -> Color {
+    Color::from_rgba(c.red(), c.green(), c.blue(), (c.alpha() * alpha).clamp(0.0, 1.0))
+        .unwrap_or(Color::TRANSPARENT)
+}
+
+fn draw_mini_heart(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, col: Color) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx, cy + r * 0.95);
+    pb.cubic_to(
+        cx - r * 1.15,
+        cy + r * 0.15,
+        cx - r * 1.25,
+        cy - r * 0.95,
+        cx,
+        cy - r * 0.25,
+    );
+    pb.cubic_to(
+        cx + r * 1.25,
+        cy - r * 0.95,
+        cx + r * 1.15,
+        cy + r * 0.15,
+        cx,
+        cy + r * 0.95,
+    );
+    pb.close();
+    fill_path(pixmap, ss, &pb, col);
+}

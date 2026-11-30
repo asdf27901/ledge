@@ -1,0 +1,124 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    in-out property <bool> is-dark: false;
+    public function set-dark(d: bool) {
+        self.is-dark = d;
+        Palette.color-scheme = d ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    out property <color> win-bg: is-dark ? #18191c : #f4f5f7;
+    out property <color> sidebar-bg: is-dark ? #1e2024 : #eceef2;
+    out property <color> bg: is-dark ? #191b1f : #f6f7f9;
+    out property <color> pill-bg: is-dark ? #17191d : #f7f8fa;
+    out property <color> panel: is-dark ? #23262d : #ffffff;
+    out property <color> panel-solid: is-dark ? #23262d : #ffffff;
+    out property <color> sub: is-dark ? #1e2026 : #eef0f4;
+    out property <color> hover: is-dark ? #2d313a : #e5e8ee;
+    out property <color> active: is-dark ? #343944 : #dce0e8;
+    out property <color> border: is-dark ? #ffffff24 : #00000024;
+    out property <color> line: is-dark ? #ffffff18 : #00000018;
+    out property <color> text: is-dark ? #f0f1f3 : #17181a;
+    out property <color> muted: is-dark ? #a4a9b2 : #525760;
+    out property <color> dim: is-dark ? #787e88 : #7c828d;
+    out property <color> btn: is-dark ? #ebedf0 : #18191b;
+    out property <color> btn-fg: is-dark ? #141517 : #ffffff;
+    out property <color> danger-bg: is-dark ? #ef44442e : #ef44441e;
+    out property <color> danger-fg: is-dark ? #f87171 : #dc2626;
+    out property <color> danger-border: is-dark ? #f871715c : #ef444457;
+    out property <color> emerald: #10b981;
+    out property <color> sky: #0ea5e9;
+    out property <color> amber: #f59e0b;
+    out property <color> rose: #ef4444;
+    out property <color> sword-bg: is-dark ? #ef444426 : #ef44441a;
+    out property <color> sword-fg: is-dark ? #fca5a5 : #dc2626;
+    out property <color> mage-bg: is-dark ? #3b82f626 : #0ea5e91a;
+    out property <color> mage-fg: is-dark ? #93c5fd : #0284c7;
+}
+
+export struct ClipRow {
+    id: string,
+    kind: string,
+    kind-label: string,
+    title: string,
+    preview: string,
+    source-app: string,
+    age: string,
+    pinned: bool,
+    is-json: bool,
+    is-image: bool,
+}
+
+export struct StashRow {
+    id: string,
+    name: string,
+    path: string,
+    size-label: string,
+    exists: bool,
+}
+
+export struct CaptureRow {
+    id: string,
+    host: string,
+    host-tag: string,
+    host-tone: int,
+    method: string,
+    status: int,
+    short-path: string,
+    size-label: string,
+    captured-time: string,
+    url: string,
+    active: bool,
+}
+
+export struct CaptureHostFilter {
+    host: string,
+    short-tag: string,
+    tone: int,
+    count: int,
+    active: bool,
+}
+
+export struct JsonTreeRow {
+    path: string,
+    key: string,
+    value-type: string,
+    preview: string,
+    depth: int,
+    expandable: bool,
+    expanded: bool,
+    is-load-more: bool,
+    load-more-parent: string,
+    load-more-offset: int,
+    selected: bool,
+}
+
+export struct JsonSearchRow {
+    path: string,
+    key: string,
+    value-type: string,
+    preview: string,
+    matched-in: string,
+}
+
+export struct QuickCmdRow {
+    id: string,
+    name: string,
+    description: string,
+    command: string,
+    kind: string,
+    enabled: bool,
+}
+
+export struct RosterRow {
+    id: string,
+    default-name: string,
+    display-name: string,
+    role-badge: string,
+    is-sword: bool,
+    enabled: bool,
+    is-builtin: bool,
+    aura-color: color,
+    preview-img: image,
+    has-preview: bool,
+}

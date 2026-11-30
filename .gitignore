@@ -1,0 +1,9 @@
+# Rust / Cargo
+/target/
+**/target/
+
+# Local runtime & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
+work/
