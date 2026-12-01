@@ -144,7 +144,7 @@ mod win {
                     }
                 }
             }
-            return LRESULT(0);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }

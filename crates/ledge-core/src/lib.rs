@@ -1,3 +1,4 @@
+pub mod calc;
 pub mod classifier;
 pub mod json_engine;
 pub mod models;
@@ -6,6 +7,7 @@ pub mod proxy;
 pub mod settings;
 pub mod tools;
 
+pub use calc::*;
 pub use classifier::*;
 pub use json_engine::*;
 pub use models::*;

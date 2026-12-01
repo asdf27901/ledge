@@ -117,6 +117,42 @@ pub enum AuraPalette {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum DockEdge {
+    Top,
+    Right,
+    Left,
+}
+
+impl Default for DockEdge {
+    fn default() -> Self {
+        Self::Top
+    }
+}
+
+impl DockEdge {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Left => "left",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "right" => Self::Right,
+            "left" => Self::Left,
+            _ => Self::Top,
+        }
+    }
+
+    pub fn is_side(&self) -> bool {
+        !matches!(self, Self::Top)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RunMode {
     Treadmill,
     Patrol,
@@ -229,6 +265,210 @@ fn default_fps() -> u32 {
 }
 fn default_auto_collapse_delay_ms() -> u32 {
     400
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AppRuleTrigger {
+    /// Foreground window is maximized OR true fullscreen (best default for Chrome/Edge/IDE!)
+    #[default]
+    Maximized,
+    /// Foreground window covers the entire monitor (e.g. F11 / video / game)
+    Fullscreen,
+    /// Anytime this application is the active foreground window
+    Any,
+}
+
+impl AppRuleTrigger {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Maximized => "maximized",
+            Self::Fullscreen => "fullscreen",
+            Self::Any => "any",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "fullscreen" => Self::Fullscreen,
+            "any" => Self::Any,
+            _ => Self::Maximized,
+        }
+    }
+
+    pub fn next_cycle(&self) -> Self {
+        match self {
+            Self::Maximized => Self::Fullscreen,
+            Self::Fullscreen => Self::Any,
+            Self::Any => Self::Maximized,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AppRuleAction {
+    Top,
+    #[default]
+    Right,
+    Left,
+    Hide,
+}
+
+impl AppRuleAction {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Hide => "hide",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "top" => Self::Top,
+            "left" => Self::Left,
+            "hide" => Self::Hide,
+            _ => Self::Right,
+        }
+    }
+
+    pub fn next_cycle(&self) -> Self {
+        match self {
+            Self::Right => Self::Left,
+            Self::Left => Self::Top,
+            Self::Top => Self::Hide,
+            Self::Hide => Self::Right,
+        }
+    }
+
+    pub fn to_dock_edge(&self) -> Option<DockEdge> {
+        match self {
+            Self::Top => Some(DockEdge::Top),
+            Self::Right => Some(DockEdge::Right),
+            Self::Left => Some(DockEdge::Left),
+            Self::Hide => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDockRule {
+    pub id: String,
+    /// Process executable stem (e.g. `chrome`, `msedge`, `Code`) or comma-separated names / friendly aliases
+    pub app_name: String,
+    #[serde(default)]
+    pub trigger: AppRuleTrigger,
+    #[serde(default)]
+    pub action: AppRuleAction,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn expand_friendly_app_aliases(token_lower: &str) -> &'static [&'static str] {
+    match token_lower {
+        "谷歌浏览器" | "谷歌" | "google chrome" | "googlechrome" => &["chrome"],
+        "edge" | "微软浏览器" => &["msedge"],
+        "火狐" | "火狐浏览器" => &["firefox"],
+        "微信" | "wechat" | "weixin" => &["wechat", "weixin"],
+        "飞书" | "feishu" | "lark" => &["feishu", "lark"],
+        "钉钉" => &["dingtalk"],
+        "vscode" | "vs code" | "code" => &["code", "code - insiders"],
+        "idea" | "idea64" | "intellij" => &["idea64", "idea"],
+        "网易云" | "网易云音乐" => &["cloudmusic"],
+        "b站" | "哔哩哔哩" | "bilibili" => &["bilibili"],
+        "postman" => &["postman"],
+        "apifox" => &["apifox"],
+        _ => &[],
+    }
+}
+
+/// Normalizes user-entered app rule names (trims whitespace, strips `.exe`, maps friendly Chinese aliases).
+pub fn normalize_app_rule_name(raw: &str) -> String {
+    let parts: Vec<String> = raw
+        .split(|c| c == ',' || c == '，' || c == ';' || c == '；')
+        .filter_map(|part| {
+            let mut t = part.trim().to_string();
+            if t.is_empty() {
+                return None;
+            }
+            if t.to_ascii_lowercase().ends_with(".exe") && t.len() > 4 {
+                t.truncate(t.len() - 4);
+            }
+            let lower = t.to_ascii_lowercase();
+            let aliases = expand_friendly_app_aliases(&lower);
+            if !aliases.is_empty() {
+                Some(aliases[0].to_string())
+            } else {
+                Some(t)
+            }
+        })
+        .collect();
+    parts.join(", ")
+}
+
+impl AppDockRule {
+    pub fn matches(&self, process_stem: &str, is_maximized: bool, is_fullscreen: bool) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let cond_ok = match self.trigger {
+            AppRuleTrigger::Any => true,
+            AppRuleTrigger::Maximized => is_maximized || is_fullscreen,
+            AppRuleTrigger::Fullscreen => is_fullscreen,
+        };
+        if !cond_ok {
+            return false;
+        }
+        let proc_norm = process_stem
+            .trim()
+            .trim_end_matches(".exe")
+            .trim_end_matches(".EXE")
+            .to_ascii_lowercase();
+        if proc_norm.is_empty() {
+            return false;
+        }
+        for raw_tok in self
+            .app_name
+            .split(|c| c == ',' || c == '，' || c == ';' || c == '；')
+        {
+            let tok = raw_tok
+                .trim()
+                .trim_end_matches(".exe")
+                .trim_end_matches(".EXE")
+                .to_ascii_lowercase();
+            if tok.is_empty() {
+                continue;
+            }
+            if proc_norm == tok {
+                return true;
+            }
+            for &alias in expand_friendly_app_aliases(&tok) {
+                if proc_norm == alias {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Evaluates ordered per-app dock rules against the active foreground application state.
+/// First enabled matching rule wins.
+pub fn resolve_app_dock_action(
+    rules: &[AppDockRule],
+    process_stem: &str,
+    is_maximized: bool,
+    is_fullscreen: bool,
+) -> Option<(String, AppRuleAction)> {
+    for rule in rules {
+        if rule.matches(process_stem, is_maximized, is_fullscreen) {
+            return Some((rule.app_name.clone(), rule.action));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,13 +685,23 @@ fn default_hydrate_idle_reset_mins() -> u8 {
     3
 }
 
+fn default_side_offset_pct() -> f32 {
+    50.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub theme_mode: ThemeMode,
     pub aura_palette: AuraPalette,
+    /// Which screen edge the island docks to: Top (horizontal), Right or Left (vertical wind tunnel)
+    #[serde(default)]
+    pub dock_edge: DockEdge,
     /// Horizontal position percentage along screen top edge (3.0 .. 97.0)
     pub top_offset_pct: f32,
+    /// Vertical position percentage along screen side edge (8.0 .. 92.0) when docked Left/Right
+    #[serde(default = "default_side_offset_pct")]
+    pub side_offset_pct: f32,
     pub hotkey: String,
     pub launch_at_startup: bool,
     pub hide_on_fullscreen: bool,
@@ -518,6 +768,8 @@ pub struct AppSettings {
     pub pill_widgets: PillWidgets,
     #[serde(default)]
     pub notify: NotifySettings,
+    #[serde(default)]
+    pub app_dock_rules: Vec<AppDockRule>,
 }
 
 impl Default for AppSettings {
@@ -525,7 +777,9 @@ impl Default for AppSettings {
         Self {
             theme_mode: ThemeMode::Light,
             aura_palette: AuraPalette::Tri,
+            dock_edge: DockEdge::Top,
             top_offset_pct: 50.0,
+            side_offset_pct: default_side_offset_pct(),
             hotkey: "Alt+Space".to_string(),
             launch_at_startup: false,
             hide_on_fullscreen: true,
@@ -571,6 +825,7 @@ impl Default for AppSettings {
             modules: ModuleSwitches::default(),
             pill_widgets: PillWidgets::default(),
             notify: NotifySettings::default(),
+            app_dock_rules: Vec::new(),
         }
     }
 }
@@ -601,4 +856,99 @@ pub struct DesktopStickyRecord {
     /// Ambient guardian pose: 0=sit/rest, 1=wave, 2=signature lore pose, 3=jog
     #[serde(default)]
     pub guardian_pose: u8,
+}
+
+#[cfg(test)]
+mod app_dock_rule_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_friendly_names_and_exe_suffixes() {
+        assert_eq!(normalize_app_rule_name("谷歌浏览器"), "chrome");
+        assert_eq!(normalize_app_rule_name("  Chrome.EXE  "), "Chrome");
+        assert_eq!(
+            normalize_app_rule_name("谷歌浏览器，msedge.exe; 飞书"),
+            "chrome, msedge, feishu"
+        );
+    }
+
+    #[test]
+    fn rule_matching_handles_triggers_aliases_and_priority() {
+        let rules = vec![
+            AppDockRule {
+                id: "r1".into(),
+                app_name: "谷歌浏览器".into(),
+                trigger: AppRuleTrigger::Maximized,
+                action: AppRuleAction::Right,
+                enabled: true,
+            },
+            AppDockRule {
+                id: "r2".into(),
+                app_name: "chrome".into(),
+                trigger: AppRuleTrigger::Any,
+                action: AppRuleAction::Left,
+                enabled: true,
+            },
+            AppDockRule {
+                id: "r3".into(),
+                app_name: "微信".into(),
+                trigger: AppRuleTrigger::Fullscreen,
+                action: AppRuleAction::Hide,
+                enabled: true,
+            },
+            AppDockRule {
+                id: "r4".into(),
+                app_name: "notepad".into(),
+                trigger: AppRuleTrigger::Any,
+                action: AppRuleAction::Hide,
+                enabled: false,
+            },
+        ];
+
+        // Chrome maximized -> first rule wins (Right)
+        assert_eq!(
+            resolve_app_dock_action(&rules, "chrome", true, false),
+            Some(("谷歌浏览器".into(), AppRuleAction::Right))
+        );
+        // Chrome F11 fullscreen -> Maximized trigger also matches fullscreen
+        assert_eq!(
+            resolve_app_dock_action(&rules, "chrome.exe", false, true),
+            Some(("谷歌浏览器".into(), AppRuleAction::Right))
+        );
+        // Chrome windowed -> falls through to r2 (Any -> Left)
+        assert_eq!(
+            resolve_app_dock_action(&rules, "chrome", false, false),
+            Some(("chrome".into(), AppRuleAction::Left))
+        );
+        // WeChat 4.0 (Weixin.exe) fullscreen matches 微信 rule; maximized alone does not
+        assert_eq!(resolve_app_dock_action(&rules, "Weixin", true, false), None);
+        assert_eq!(
+            resolve_app_dock_action(&rules, "Weixin", false, true),
+            Some(("微信".into(), AppRuleAction::Hide))
+        );
+        // Disabled rule is skipped
+        assert_eq!(resolve_app_dock_action(&rules, "notepad", true, true), None);
+    }
+
+    #[test]
+    fn settings_serde_roundtrip_and_backward_compat() {
+        let mut s = AppSettings::default();
+        s.app_dock_rules.push(AppDockRule {
+            id: "rule-1".into(),
+            app_name: "chrome".into(),
+            trigger: AppRuleTrigger::Maximized,
+            action: AppRuleAction::Right,
+            enabled: true,
+        });
+        let json = serde_json::to_string(&s).unwrap();
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.app_dock_rules, s.app_dock_rules);
+
+        // Old settings JSON without appDockRules deserializes cleanly to empty Vec
+        let mut old_val = serde_json::to_value(AppSettings::default()).unwrap();
+        old_val.as_object_mut().unwrap().remove("appDockRules");
+        let old: AppSettings = serde_json::from_value(old_val).unwrap();
+        assert!(old.app_dock_rules.is_empty());
+        assert_eq!(old.dock_edge, DockEdge::Top);
+    }
 }

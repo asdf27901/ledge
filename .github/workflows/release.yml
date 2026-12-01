@@ -1,0 +1,81 @@
+name: Release Windows Binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build Windows x64 release binary
+        run: cargo build --release --locked
+
+      - name: Package release archive and checksums
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF_NAME
+          if (-not $tag -or -not $tag.StartsWith("v")) {
+            $tag = "v" + ((Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value)
+          }
+
+          New-Item -ItemType Directory -Force -Path dist/bundle | Out-Null
+          Copy-Item target/release/ledge-native.exe dist/bundle/Ledge.exe
+          Copy-Item README.md dist/bundle/README.md
+          Copy-Item LICENSE dist/bundle/LICENSE
+
+          $zipPath = "dist/Ledge-$tag-windows-x64.zip"
+          $exePath = "dist/Ledge-$tag-windows-x64.exe"
+          Compress-Archive -Path dist/bundle/* -DestinationPath $zipPath -Force
+          Copy-Item target/release/ledge-native.exe $exePath
+
+          $hashes = @()
+          foreach ($f in @($zipPath, $exePath)) {
+            $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $f
+            $hashes += "$h  $name"
+          }
+          $hashes | Out-File -FilePath dist/SHA256SUMS.txt -Encoding utf8NoBOM
+
+          $tagMsg = (git tag -l --format="%(contents)" $tag) -join "`n"
+          if (-not [string]::IsNullOrWhiteSpace($tagMsg)) {
+            $tagMsg | Out-File -FilePath dist/RELEASE_NOTES.md -Encoding utf8NoBOM
+          } else {
+            "Ledge $tag Windows x64 Release" | Out-File -FilePath dist/RELEASE_NOTES.md -Encoding utf8NoBOM
+          }
+
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        id: publish_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package.outputs.RELEASE_TAG }}
+          name: Ledge ${{ steps.package.outputs.RELEASE_TAG }}
+          body_path: dist/RELEASE_NOTES.md
+          generate_release_notes: true
+          files: |
+            dist/Ledge-*-windows-x64.zip
+            dist/Ledge-*-windows-x64.exe
+            dist/SHA256SUMS.txt

@@ -152,13 +152,14 @@ export component IconActionBtn inherits Rectangle {
     in property <string> label;
     in property <string> icon: ""; // "gear" | "up" | "bolt" | "folder" | "back"
     in property <bool> compact: false;
+    in property <bool> ghost: false;
     callback clicked();
 
     height: compact ? 24px : 28px;
     border-radius: compact ? 6px : 7px;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: ta.has-hover ? Theme.hover : Theme.panel;
+    border-width: ghost ? 0px : 1px;
+    border-color: ghost ? transparent : Theme.border;
+    background: ta.has-hover ? Theme.hover : (ghost ? transparent : Theme.panel);
 
     HorizontalLayout {
         padding-left: compact ? 8px : 10px;
@@ -167,11 +168,11 @@ export component IconActionBtn inherits Rectangle {
         alignment: center;
 
         if root.icon == "back" : ArrowLeftIcon {
-            icon-color: Theme.muted;
+            icon-color: (ghost && !ta.has-hover) ? Theme.muted : Theme.text;
             y: (parent.height - self.height) / 2;
         }
         if root.icon == "gear" : GearIcon {
-            icon-color: Theme.text;
+            icon-color: (ghost && !ta.has-hover) ? Theme.muted : Theme.text;
             y: (parent.height - self.height) / 2;
         }
         if root.icon == "bolt" : Rectangle {
@@ -190,13 +191,13 @@ export component IconActionBtn inherits Rectangle {
         }
         Text {
             text: root.label;
-            color: Theme.text;
+            color: (ghost && !ta.has-hover) ? Theme.muted : Theme.text;
             font-size: compact ? 11px : 12px;
             font-weight: 500;
             vertical-alignment: center;
         }
         if root.icon == "up" : ChevronUpIcon {
-            icon-color: Theme.text;
+            icon-color: (ghost && !ta.has-hover) ? Theme.muted : Theme.text;
             y: (parent.height - self.height) / 2;
         }
     }
@@ -265,33 +266,26 @@ export component TabBtn inherits Rectangle {
 
 export component NavMenuBtn inherits Rectangle {
     in property <string> label;
-    in property <string> desc;
     in property <bool> active: false;
     callback clicked();
 
-    height: 48px;
+    height: 44px;
     border-radius: 10px;
     border-width: 1px;
     border-color: active ? Theme.border : transparent;
     background: active ? Theme.panel-solid : (ta.has-hover ? Theme.hover : transparent);
 
-    VerticalLayout {
-        padding-left: 12px;
-        padding-right: 10px;
-        alignment: center;
-        spacing: 2px;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        alignment: start;
         Text {
             text: root.label;
             color: active ? Theme.text : Theme.muted;
-            font-size: 13px;
+            font-size: 13.5px;
             font-weight: active ? 600 : 500;
             overflow: elide;
-        }
-        Text {
-            text: root.desc;
-            color: Theme.dim;
-            font-size: 10.5px;
-            overflow: elide;
+            vertical-alignment: center;
         }
     }
 
@@ -303,14 +297,14 @@ export component NavMenuBtn inherits Rectangle {
 
 export component WidgetToggleCard inherits Rectangle {
     in property <string> label;
-    in property <string> hint;
+    in property <string> badge: "";
     in property <bool> on: false;
     callback clicked();
 
     min-width: 0px;
     preferred-width: 0px;
-    height: 48px;
-    border-radius: 10px;
+    height: 40px;
+    border-radius: 9px;
     border-width: 1px;
     border-color: on ? transparent : Theme.border;
     background: on ? Theme.btn : (ta.has-hover ? Theme.hover : Theme.panel-solid);
@@ -321,24 +315,34 @@ export component WidgetToggleCard inherits Rectangle {
         spacing: 8px;
         alignment: space-between;
 
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
-            min-width: 0px;
+        HorizontalLayout {
+            spacing: 6px;
             horizontal-stretch: 1;
+            min-width: 0px;
             Text {
                 text: root.label;
                 color: on ? Theme.btn-fg : Theme.text;
-                font-size: 12px;
+                font-size: 12.5px;
                 font-weight: 600;
                 overflow: elide;
+                vertical-alignment: center;
             }
-            Text {
-                text: root.hint;
-                color: on ? Theme.btn-fg : Theme.dim;
-                opacity: on ? 0.72 : 1.0;
-                font-size: 10.5px;
-                overflow: elide;
+            if root.badge != "" : Rectangle {
+                height: 18px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: on ? (Theme.is-dark ? #0000001c : #ffffff24) : Theme.sub;
+                HorizontalLayout {
+                    padding-left: 5px;
+                    padding-right: 5px;
+                    Text {
+                        text: root.badge;
+                        color: on ? Theme.btn-fg : Theme.dim;
+                        font-size: 9.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
             }
         }
 
@@ -454,6 +458,230 @@ export component HostBadge inherits Rectangle {
             max-width: 150px;
             overflow: elide;
             vertical-alignment: center;
+        }
+    }
+}
+
+export component GhostBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> compact: false;
+    in property <bool> subtle: true;
+    callback clicked();
+
+    height: compact ? 24px : 28px;
+    border-radius: compact ? 6px : 7px;
+    background: (danger && ta.has-hover) ? Theme.danger-bg
+              : active ? Theme.active
+              : (ta.has-hover ? Theme.hover : transparent);
+
+    HorizontalLayout {
+        padding-left: compact ? 8px : 10px;
+        padding-right: compact ? 8px : 10px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: (danger && ta.has-hover) ? Theme.danger-fg
+                 : active ? Theme.text
+                 : (ta.has-hover ? Theme.text : (subtle ? Theme.muted : Theme.text));
+            font-size: compact ? 11px : 12px;
+            font-weight: active ? 600 : 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SoftPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> accent: false;
+    in property <bool> show-dot: false;
+    in property <color> dot-color: Theme.sky;
+    in property <bool> compact: true;
+    callback clicked();
+
+    height: compact ? 24px : 28px;
+    border-radius: compact ? 6px : 7px;
+    border-width: (active && !accent) ? 1px : 0px;
+    border-color: Theme.border;
+    background: accent
+        ? (ta.has-hover ? (Theme.is-dark ? #0ea5e938 : #0ea5e924) : (Theme.is-dark ? #0ea5e922 : #0ea5e914))
+        : active ? Theme.active
+        : (ta.has-hover ? Theme.hover : Theme.sub);
+
+    HorizontalLayout {
+        padding-left: compact ? 8px : 10px;
+        padding-right: compact ? 8px : 10px;
+        spacing: 5px;
+        alignment: center;
+        if root.show-dot : Rectangle {
+            width: 5.5px;
+            height: 5.5px;
+            border-radius: 3px;
+            y: (parent.height - self.height) / 2;
+            background: root.dot-color;
+        }
+        Text {
+            text: root.label;
+            color: accent
+                ? (Theme.is-dark ? #7dd3fc : #0369a1)
+                : (active || ta.has-hover ? Theme.text : Theme.muted);
+            font-size: compact ? 11px : 12px;
+            font-weight: (active || accent) ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MiniToggle inherits Rectangle {
+    in property <bool> on: false;
+    callback clicked();
+
+    width: 32px;
+    height: 18px;
+    border-radius: 9px;
+    background: on ? Theme.emerald : (ta.has-hover ? Theme.hover : Theme.active);
+
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        y: 2px;
+        x: on ? (parent.width - self.width - 2px) : 2px;
+        background: #ffffff;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export struct SelectOption {
+    id: string,
+    label: string,
+}
+
+export component SelectDropdown inherits Rectangle {
+    in property <[SelectOption]> options;
+    in property <string> current-id;
+    in property <string> current-label;
+    in property <bool> compact: false;
+    in property <bool> accent: false;
+    in property <length> menu-width: 124px;
+    callback selected(string);
+
+    height: compact ? 24px : 28px;
+    border-radius: compact ? 6px : 7px;
+    border-width: 1px;
+    border-color: accent
+        ? (ta.has-hover ? (Theme.is-dark ? #38bdf888 : #0ea5e966) : (Theme.is-dark ? #0ea5e952 : #0ea5e93d))
+        : (ta.has-hover ? Theme.muted : Theme.border);
+    background: accent
+        ? (ta.has-hover ? (Theme.is-dark ? #0ea5e938 : #0ea5e922) : (Theme.is-dark ? #0ea5e922 : #0ea5e914))
+        : (ta.has-hover ? Theme.hover : Theme.panel);
+
+    HorizontalLayout {
+        padding-left: compact ? 8px : 10px;
+        padding-right: compact ? 6px : 8px;
+        spacing: 5px;
+        alignment: center;
+
+        Text {
+            text: root.current-label;
+            color: accent
+                ? (Theme.is-dark ? #7dd3fc : #0369a1)
+                : Theme.text;
+            font-size: compact ? 11px : 12px;
+            font-weight: accent ? 600 : 500;
+            vertical-alignment: center;
+        }
+        ChevronDownIcon {
+            width: 10px;
+            height: 10px;
+            icon-color: accent
+                ? (Theme.is-dark ? #7dd3fc : #0369a1)
+                : Theme.muted;
+            y: (parent.height - self.height) / 2 + 0.5px;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { menu-popup.show(); }
+    }
+
+    menu-popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, root.menu-width);
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        Rectangle {
+            width: 100%;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.panel-solid;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000048;
+            drop-shadow-offset-y: 4px;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for opt in root.options : Rectangle {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: opt.id == root.current-id
+                        ? Theme.active
+                        : (opt-ta.has-hover ? Theme.hover : transparent);
+
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        spacing: 6px;
+                        alignment: space-between;
+
+                        Text {
+                            text: opt.label;
+                            color: opt.id == root.current-id ? Theme.text : Theme.muted;
+                            font-size: 11.5px;
+                            font-weight: opt.id == root.current-id ? 600 : 400;
+                            vertical-alignment: center;
+                        }
+                        if opt.id == root.current-id : Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.sky;
+                        }
+                    }
+
+                    opt-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.selected(opt.id);
+                            menu-popup.close();
+                        }
+                    }
+                }
+            }
         }
     }
 }

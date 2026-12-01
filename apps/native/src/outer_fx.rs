@@ -1,5 +1,5 @@
 use crate::chibi_engine::{hex_color, pixmap_to_slint_image};
-use ledge_core::AuraPalette;
+use ledge_core::{AuraPalette, DockEdge};
 use slint::Image;
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -38,6 +38,11 @@ impl OuterFxEngine {
             rng: 0x73E1_9B4D,
             scratch: None,
         }
+    }
+
+    pub fn clear(&mut self) {
+        self.motes.clear();
+        self.bursts.clear();
     }
 
     fn rand01(&mut self) -> f32 {
@@ -87,15 +92,18 @@ impl OuterFxEngine {
     }
 
     /// Renders outer drifting motes & expand ripple rings around the island onto a lightweight
-    /// 1× pixmap (only rendered when particles or magic_circle bursts are active!).
+    /// 0.5× pixmap (only rendered when particles or magic_circle bursts are active!).
+    #[allow(clippy::too_many_arguments)]
     pub fn step_and_render(
         &mut self,
         dt: f32,
         win_w: f32,
         win_h: f32,
         island_x: f32,
+        island_y: f32,
         island_w: f32,
         island_h: f32,
+        dock_edge: DockEdge,
         palette: AuraPalette,
         particles_on: bool,
         magic_on: bool,
@@ -117,30 +125,85 @@ impl OuterFxEngine {
         let colors = palette_colors(palette);
         if particles_on && self.motes.len() < 26 && self.rand01() < 0.35 {
             let side = self.rand01();
-            let (x, y, vx, vy) = if side < 0.5 {
-                // Bottom edge drift
-                (
-                    island_x + self.rand01() * island_w,
-                    island_h + 2.0,
-                    (self.rand01() - 0.5) * 20.0,
-                    12.0 + self.rand01() * 18.0,
-                )
-            } else if side < 0.75 {
-                // Left edge drift
-                (
-                    island_x - 2.0,
-                    4.0 + self.rand01() * island_h,
-                    -(10.0 + self.rand01() * 18.0),
-                    (self.rand01() - 0.3) * 14.0,
-                )
-            } else {
-                // Right edge drift
-                (
-                    island_x + island_w + 2.0,
-                    4.0 + self.rand01() * island_h,
-                    10.0 + self.rand01() * 18.0,
-                    (self.rand01() - 0.3) * 14.0,
-                )
+            let (x, y, vx, vy) = match dock_edge {
+                DockEdge::Top => {
+                    if side < 0.5 {
+                        (
+                            island_x + self.rand01() * island_w,
+                            island_y + island_h + 2.0,
+                            (self.rand01() - 0.5) * 20.0,
+                            12.0 + self.rand01() * 18.0,
+                        )
+                    } else if side < 0.75 {
+                        (
+                            island_x - 2.0,
+                            island_y + 4.0 + self.rand01() * island_h,
+                            -(10.0 + self.rand01() * 18.0),
+                            (self.rand01() - 0.3) * 14.0,
+                        )
+                    } else {
+                        (
+                            island_x + island_w + 2.0,
+                            island_y + 4.0 + self.rand01() * island_h,
+                            10.0 + self.rand01() * 18.0,
+                            (self.rand01() - 0.3) * 14.0,
+                        )
+                    }
+                }
+                DockEdge::Right => {
+                    if side < 0.55 {
+                        // Left (inward) edge drift
+                        (
+                            island_x - 2.0,
+                            island_y + 6.0 + self.rand01() * (island_h - 12.0).max(4.0),
+                            -(12.0 + self.rand01() * 18.0),
+                            (self.rand01() - 0.5) * 18.0,
+                        )
+                    } else if side < 0.78 {
+                        // Top edge drift
+                        (
+                            island_x + self.rand01() * island_w,
+                            island_y - 2.0,
+                            -(8.0 + self.rand01() * 12.0),
+                            -(10.0 + self.rand01() * 16.0),
+                        )
+                    } else {
+                        // Bottom edge drift
+                        (
+                            island_x + self.rand01() * island_w,
+                            island_y + island_h + 2.0,
+                            -(8.0 + self.rand01() * 12.0),
+                            10.0 + self.rand01() * 16.0,
+                        )
+                    }
+                }
+                DockEdge::Left => {
+                    if side < 0.55 {
+                        // Right (inward) edge drift
+                        (
+                            island_x + island_w + 2.0,
+                            island_y + 6.0 + self.rand01() * (island_h - 12.0).max(4.0),
+                            12.0 + self.rand01() * 18.0,
+                            (self.rand01() - 0.5) * 18.0,
+                        )
+                    } else if side < 0.78 {
+                        // Top edge drift
+                        (
+                            island_x + self.rand01() * island_w,
+                            island_y - 2.0,
+                            8.0 + self.rand01() * 12.0,
+                            -(10.0 + self.rand01() * 16.0),
+                        )
+                    } else {
+                        // Bottom edge drift
+                        (
+                            island_x + self.rand01() * island_w,
+                            island_y + island_h + 2.0,
+                            8.0 + self.rand01() * 12.0,
+                            10.0 + self.rand01() * 16.0,
+                        )
+                    }
+                }
             };
             let idx = ((self.rand01() * colors.len() as f32) as usize).min(colors.len() - 1);
             let r = 1.4 + self.rand01() * 1.8;

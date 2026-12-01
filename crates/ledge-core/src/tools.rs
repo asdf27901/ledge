@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmartClipInsight {
-    /// "smart-ts" | "smart-jwt" | "smart-url" | "smart-b64"
+    /// "smart-ts" | "smart-jwt" | "smart-url" | "smart-b64" | "smart-escaped-json"
     pub kind: &'static str,
     pub label: String,
     pub primary_btn: &'static str,
@@ -24,7 +24,23 @@ pub struct TimestampResult {
 }
 
 pub fn format_json(input: &str, pretty: bool) -> Result<String, String> {
-    let val = crate::json_engine::parse_value_lenient(input)?;
+    let val = match serde_json::from_str::<serde_json::Value>(input.trim()) {
+        Ok(serde_json::Value::String(_)) => {
+            if let Some(ext) = crate::json_engine::unescape_escaped_json(input) {
+                crate::json_engine::parse_value_lenient(&ext.unescaped_json)?
+            } else {
+                crate::json_engine::parse_value_lenient(input)?
+            }
+        }
+        Ok(v) => v,
+        Err(_) => {
+            if let Some(ext) = crate::json_engine::unescape_escaped_json(input) {
+                crate::json_engine::parse_value_lenient(&ext.unescaped_json)?
+            } else {
+                crate::json_engine::parse_value_lenient(input)?
+            }
+        }
+    };
     if pretty {
         serde_json::to_string_pretty(&val).map_err(|e| e.to_string())
     } else {
@@ -353,11 +369,69 @@ fn try_smart_base64(trimmed: &str) -> Option<SmartClipInsight> {
     })
 }
 
+fn try_smart_escaped_json(trimmed: &str) -> Option<SmartClipInsight> {
+    if trimmed.len() > 2_000_000 {
+        return None;
+    }
+    let ext = crate::json_engine::unescape_escaped_json(trimmed)?;
+    let parsed = crate::json_engine::parse_value_lenient(&ext.unescaped_json).ok()?;
+    let brief = if ext.unescaped_json.len() >= 10_240 {
+        format!("{} KB", ext.unescaped_json.len() / 1024)
+    } else {
+        match &parsed {
+            serde_json::Value::Object(map) => {
+                if map.is_empty() {
+                    "空对象".to_string()
+                } else {
+                    format!("{} 键", map.len())
+                }
+            }
+            serde_json::Value::Array(arr) => format!("{} 项", arr.len()),
+            _ => return None,
+        }
+    };
+
+    let head = if ext.layers > 1 {
+        format!("转义 JSON({}层)", ext.layers)
+    } else {
+        "转义 JSON".to_string()
+    };
+
+    let pretty_full = if ext.unescaped_json.len() <= 120_000 {
+        serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| ext.unescaped_json.clone())
+    } else {
+        ext.unescaped_json.clone()
+    };
+    let detail_text = if pretty_full.chars().count() <= 8_000 {
+        pretty_full.clone()
+    } else {
+        let mut s: String = pretty_full.chars().take(8_000).collect();
+        s.push_str("\n…（预览已截断，点击「检视」查看完整树形结构）");
+        s
+    };
+
+    Some(SmartClipInsight {
+        kind: "smart-escaped-json",
+        label: format!("{} · {}", head, brief),
+        primary_btn: "检视",
+        primary_value: ext.unescaped_json,
+        secondary_btn: "复制",
+        secondary_value: pretty_full,
+        detail_text,
+    })
+}
+
 /// Inspects a freshly copied text clip and returns an instant actionable insight for
-/// 10/13-digit Unix timestamps, JWT tokens, URL-encoded text, or Base64 strings.
+/// log-escaped JSON, 10/13-digit Unix timestamps, JWT tokens, URL-encoded text, or Base64 strings.
 pub fn inspect_smart_clip(raw: &str) -> Option<SmartClipInsight> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 16_384 {
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(esc) = try_smart_escaped_json(trimmed) {
+        return Some(esc);
+    }
+    if trimmed.len() > 16_384 {
         return None;
     }
     try_smart_timestamp(trimmed)
@@ -419,6 +493,19 @@ mod tests {
             .expect("url");
         assert_eq!(u.kind, "smart-url");
         assert!(u.primary_value.contains("成都市"));
+
+        // Escaped log JSON (quoted, unwrapped, log-embedded)
+        let esc_log = r#"2026-11-30 INFO resp="{\"code\":200,\"user\":\"roxy\"}""#;
+        let ej = inspect_smart_clip(esc_log).expect("escaped log json");
+        assert_eq!(ej.kind, "smart-escaped-json");
+        assert_eq!(ej.label, "转义 JSON · 2 键");
+        assert_eq!(ej.primary_btn, "检视");
+        assert_eq!(ej.secondary_btn, "复制");
+        assert!(ej.primary_value.contains("\"roxy\""));
+        assert!(ej.secondary_value.contains('\n'));
+
+        // Plain normal JSON must NOT trigger smart-escaped-json
+        assert!(inspect_smart_clip(r#"{"code":200,"user":"roxy"}"#).is_none());
 
         // Negative cases: normal prose & plain hex hash
         assert!(inspect_smart_clip("hello world").is_none());

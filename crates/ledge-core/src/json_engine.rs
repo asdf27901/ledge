@@ -86,15 +86,40 @@ impl JsonSession {
         if cleaned.is_empty() {
             return Err("JSON 内容为空".to_string());
         }
-        let raw_bytes = cleaned.len();
-        let root: Value = parse_value_lenient(cleaned)?;
+        let mut source_label = source_label.into();
+        let (effective_raw, root): (std::borrow::Cow<'_, str>, Value) =
+            match serde_json::from_str::<Value>(cleaned) {
+                Ok(Value::String(_)) => {
+                    if let Some(ext) = unescape_escaped_json(cleaned) {
+                        let parsed = parse_value_lenient(&ext.unescaped_json)?;
+                        append_unescape_tag(&mut source_label, &ext);
+                        (std::borrow::Cow::Owned(ext.unescaped_json), parsed)
+                    } else {
+                        (
+                            std::borrow::Cow::Borrowed(cleaned),
+                            serde_json::from_str::<Value>(cleaned).map_err(|e| e.to_string())?,
+                        )
+                    }
+                }
+                Ok(v) => (std::borrow::Cow::Borrowed(cleaned), v),
+                Err(_) => {
+                    if let Some(ext) = unescape_escaped_json(cleaned) {
+                        let parsed = parse_value_lenient(&ext.unescaped_json)?;
+                        append_unescape_tag(&mut source_label, &ext);
+                        (std::borrow::Cow::Owned(ext.unescaped_json), parsed)
+                    } else {
+                        let v = parse_value_lenient(cleaned)?;
+                        (std::borrow::Cow::Borrowed(cleaned), v)
+                    }
+                }
+            };
 
+        let raw_bytes = effective_raw.len();
         let (total_nodes, max_depth) = count_nodes_and_depth(&root);
         let parse_ms = started.elapsed().as_millis() as u64;
-        let source_label = source_label.into();
 
         let editable_text = if raw_bytes <= 120_000 {
-            Some(cleaned.to_string())
+            Some(effective_raw.into_owned())
         } else {
             None
         };
@@ -198,9 +223,10 @@ impl JsonSession {
         let looks_like_nested_json = match target {
             Value::String(s) => {
                 let t = s.trim();
-                ((t.starts_with('{') && t.ends_with('}'))
+                (((t.starts_with('{') && t.ends_with('}'))
                     || (t.starts_with('[') && t.ends_with(']')))
-                    && validate_json_lenient(t)
+                    && validate_json_lenient(t))
+                    || unescape_escaped_json(t).is_some()
             }
             _ => false,
         };
@@ -735,8 +761,509 @@ fn format_capped_preview(val: &Value, max_chars: usize) -> (String, bool) {
     (text, writer.truncated)
 }
 
+/// Result of unescaping an escaped JSON string or extracting escaped JSON from log lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EscapedJsonExtract {
+    pub unescaped_json: String,
+    pub layers: u8,
+    pub from_log_line: bool,
+}
+
+fn append_unescape_tag(source_label: &mut String, ext: &EscapedJsonExtract) {
+    if source_label.contains("反转义") {
+        return;
+    }
+    let tag = if ext.from_log_line {
+        if ext.layers > 1 {
+            format!("日志提取反转义({}层)", ext.layers)
+        } else {
+            "日志提取反转义".to_string()
+        }
+    } else if ext.layers > 1 {
+        format!("已反转义({}层)", ext.layers)
+    } else {
+        "已反转义".to_string()
+    };
+    if source_label.is_empty() {
+        *source_label = tag;
+    } else {
+        source_label.push_str(" · ");
+        source_label.push_str(&tag);
+    }
+}
+
+fn is_strict_json_container(s: &str) -> bool {
+    let t = s.trim();
+    ((t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']')))
+        && serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok()
+}
+
+fn is_valid_json_container(s: &str) -> bool {
+    let t = s.trim();
+    if !((t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']'))) {
+        return false;
+    }
+    if serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok() {
+        return true;
+    }
+    !t.contains("\\\"") && validate_json_lenient(t)
+}
+
+/// Unescapes one JSON-string escape layer (`\"`, `\\`, `\/`, `\n`, `\r`, `\t`, `\b`, `\f`, `\uXXXX`).
+fn unescape_raw_json_layer(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut changed = false;
+
+    while i < len {
+        if bytes[i] == b'\\' && i + 1 < len {
+            let next = bytes[i + 1];
+            match next {
+                b'"' => {
+                    out.push('"');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'\\' => {
+                    out.push('\\');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'/' => {
+                    out.push('/');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'n' => {
+                    out.push('\n');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'r' => {
+                    out.push('\r');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b't' => {
+                    out.push('\t');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'b' => {
+                    out.push('\u{0008}');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'f' => {
+                    out.push('\u{000C}');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'u' if i + 6 <= len => {
+                    if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
+                        if let Ok(code) = u16::from_str_radix(hex, 16) {
+                            if (0xD800..=0xDBFF).contains(&code)
+                                && i + 12 <= len
+                                && bytes[i + 6] == b'\\'
+                                && bytes[i + 7] == b'u'
+                            {
+                                if let Ok(hex2) = std::str::from_utf8(&bytes[i + 8..i + 12]) {
+                                    if let Ok(low) = u16::from_str_radix(hex2, 16) {
+                                        if (0xDC00..=0xDFFF).contains(&low) {
+                                            let combined = 0x10000
+                                                + (((code as u32 - 0xD800) << 10)
+                                                    | (low as u32 - 0xDC00));
+                                            if let Some(ch) = char::from_u32(combined) {
+                                                out.push(ch);
+                                                i += 12;
+                                                changed = true;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if let Some(ch) = char::from_u32(code as u32) {
+                                out.push(ch);
+                                i += 6;
+                                changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ch = input[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Conservative fallback unescaper for sloppy logs where `\"` and `\\` were escaped
+/// but `\n` / `\t` inside string values were NOT double-escaped as `\\n`.
+fn unescape_quotes_and_slashes_only(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut changed = false;
+
+    while i < len {
+        if bytes[i] == b'\\' && i + 1 < len {
+            match bytes[i + 1] {
+                b'"' => {
+                    out.push('"');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'\\' => {
+                    out.push('\\');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                b'/' => {
+                    out.push('/');
+                    i += 2;
+                    changed = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let ch = input[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn unescape_one_layer(input: &str) -> Option<String> {
+    let t = input.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        if let Ok(decoded) = serde_json::from_str::<String>(t) {
+            return Some(decoded);
+        }
+        let inner = &t[1..t.len() - 1];
+        if let Some(d) = unescape_raw_json_layer(inner) {
+            return Some(d);
+        }
+        return Some(inner.to_string());
+    }
+    if t.len() >= 2 && t.starts_with('\'') && t.ends_with('\'') {
+        let inner = &t[1..t.len() - 1];
+        if inner.contains("\\\"") {
+            if let Some(d) = unescape_raw_json_layer(inner) {
+                return Some(d);
+            }
+        }
+    }
+    if t.contains("\\\"") {
+        return unescape_raw_json_layer(t);
+    }
+    None
+}
+
+fn unwrap_escaped_candidate(candidate: &str) -> Option<(String, u8)> {
+    let mut cur = candidate.trim().to_string();
+    for layer in 1..=4u8 {
+        // Also try conservative quote-only unescape on sloppy unquoted logs if needed
+        let conservative_src = if cur.len() >= 2
+            && ((cur.starts_with('"') && cur.ends_with('"'))
+                || (cur.starts_with('\'') && cur.ends_with('\'')))
+        {
+            &cur[1..cur.len() - 1]
+        } else {
+            cur.as_str()
+        };
+
+        if let Some(next) = unescape_one_layer(&cur) {
+            let trimmed_next = next.trim();
+            if is_valid_json_container(trimmed_next) {
+                return Some((trimmed_next.to_string(), layer));
+            }
+            if conservative_src.contains("\\\"") {
+                if let Some(alt) = unescape_quotes_and_slashes_only(conservative_src) {
+                    let alt_t = alt.trim();
+                    if is_valid_json_container(alt_t) {
+                        return Some((alt_t.to_string(), layer));
+                    }
+                }
+            }
+            if trimmed_next == cur.trim() || trimmed_next.is_empty() {
+                break;
+            }
+            let plausible_next = trimmed_next.contains("\\\"")
+                || (trimmed_next.starts_with('"') && trimmed_next.ends_with('"'))
+                || (trimmed_next.starts_with('\'') && trimmed_next.ends_with('\''))
+                || trimmed_next.starts_with('{')
+                || trimmed_next.starts_with('[');
+            if !plausible_next {
+                break;
+            }
+            cur = trimmed_next.to_string();
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+fn extract_embedded_escaped_json(raw: &str) -> Option<EscapedJsonExtract> {
+    if raw.len() > 2_000_000 || !raw.contains("\\\"") {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut best: Option<EscapedJsonExtract> = None;
+
+    // Strategy A: Double-quoted escaped JSON strings inside log lines (e.g. resp="{\"code\":0}")
+    let mut i = 0usize;
+    while i < len {
+        if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+            let start = i;
+            i += 1;
+            let mut has_escaped_quote = false;
+            let mut end = None;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    if bytes[i + 1] == b'"' {
+                        has_escaped_quote = true;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    end = Some(i + 1);
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            if let Some(e) = end {
+                if has_escaped_quote && e - start >= 6 {
+                    let slice = &raw[start..e];
+                    if let Some((unescaped, layers)) = unwrap_escaped_candidate(slice) {
+                        let better = best
+                            .as_ref()
+                            .map(|b| unescaped.len() > b.unescaped_json.len())
+                            .unwrap_or(true);
+                        if better {
+                            best = Some(EscapedJsonExtract {
+                                unescaped_json: unescaped,
+                                layers,
+                                from_log_line: true,
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    if best.is_some() {
+        return best;
+    }
+
+    // Strategy B: Unquoted escaped JSON object/array inside log lines (e.g. body={\"code\":500})
+    let mut pos = 0usize;
+    while pos < len {
+        let b = bytes[pos];
+        if b == b'{' || b == b'[' {
+            // Check whether immediately followed (ignoring whitespace) by escaped quote `\"` or `\\\"` or `{\"`
+            let mut look = pos + 1;
+            while look < len && bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            let mut look_inner = look;
+            if b == b'[' && look_inner < len && bytes[look_inner] == b'{' {
+                look_inner += 1;
+                while look_inner < len && bytes[look_inner].is_ascii_whitespace() {
+                    look_inner += 1;
+                }
+            }
+            let mut bs = 0usize;
+            while look_inner + bs < len && bytes[look_inner + bs] == b'\\' {
+                bs += 1;
+            }
+            if bs > 0 && look_inner + bs < len && bytes[look_inner + bs] == b'"' {
+                let quote_bs_depth = bs;
+                let open_ch = b;
+                let close_ch = if b == b'{' { b'}' } else { b']' };
+                let mut depth = 0usize;
+                let mut in_str = false;
+                let mut j = pos;
+                let mut matched_end = None;
+                while j < len {
+                    let c = bytes[j];
+                    if c == b'\\' {
+                        let mut run = 0usize;
+                        while j + run < len && bytes[j + run] == b'\\' {
+                            run += 1;
+                        }
+                        if j + run < len && bytes[j + run] == b'"' {
+                            if run == quote_bs_depth {
+                                in_str = !in_str;
+                            }
+                            j += run + 1;
+                            continue;
+                        }
+                        j += run;
+                        continue;
+                    }
+                    if !in_str {
+                        if c == open_ch {
+                            depth += 1;
+                        } else if c == close_ch {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                matched_end = Some(j + 1);
+                                break;
+                            }
+                        }
+                    }
+                    j += 1;
+                }
+                if let Some(end_idx) = matched_end {
+                    let slice = &raw[pos..end_idx];
+                    if let Some((unescaped, layers)) = unwrap_escaped_candidate(slice) {
+                        let better = best
+                            .as_ref()
+                            .map(|b| unescaped.len() > b.unescaped_json.len())
+                            .unwrap_or(true);
+                        if better {
+                            best = Some(EscapedJsonExtract {
+                                unescaped_json: unescaped,
+                                layers,
+                                from_log_line: true,
+                            });
+                        }
+                        pos = end_idx;
+                        continue;
+                    }
+                }
+            }
+        }
+        pos += 1;
+    }
+
+    best
+}
+
+/// Detects and unescapes log-escaped JSON strings (quoted `"{\"a\":1}"`, unwrapped `{\"a\":1}`,
+/// multi-layer `\\\"`, or embedded inside log lines). Returns `None` for already-valid plain JSON.
+pub fn unescape_escaped_json(raw: &str) -> Option<EscapedJsonExtract> {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() || trimmed.len() > 16_000_000 {
+        return None;
+    }
+    // Never treat already-valid plain JSON object/array as escaped JSON
+    if is_strict_json_container(trimmed) {
+        return None;
+    }
+    // Fast reject if neither quoted nor containing escaped quotes
+    let maybe_quoted = trimmed.len() >= 4
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')));
+    if !maybe_quoted && !trimmed.contains("\\\"") {
+        return None;
+    }
+
+    if let Some((unescaped, layers)) = unwrap_escaped_candidate(trimmed) {
+        return Some(EscapedJsonExtract {
+            unescaped_json: unescaped,
+            layers,
+            from_log_line: false,
+        });
+    }
+
+    extract_embedded_escaped_json(trimmed)
+}
+
+/// Fast check whether `trimmed` starts with `{`/`[` (optionally preceded by JSONC `//` or `/* */` comments)
+/// and ends with `}`/`]` (optionally followed by JSONC comments).
+pub fn looks_like_json_container(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        break;
+    }
+    if i >= len {
+        return false;
+    }
+    let open = bytes[i];
+    let expected_close = match open {
+        b'{' => b'}',
+        b'[' => b']',
+        _ => return false,
+    };
+    let mut end = len;
+    loop {
+        while end > i && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        if end >= i + 2 && bytes[end - 2] == b'*' && bytes[end - 1] == b'/' {
+            if let Some(rel) = trimmed[i..end - 2].rfind("/*") {
+                end = i + rel;
+                continue;
+            }
+        }
+        let line_start = trimmed[i..end].rfind('\n').map(|p| i + p + 1).unwrap_or(i);
+        let line_trim = trimmed[line_start..end].trim_start();
+        if line_trim.starts_with("//") {
+            end = line_start;
+            continue;
+        }
+        break;
+    }
+    end > i && bytes[end - 1] == expected_close
+}
+
 /// Fast two-tier JSON validator: zero-alloc strict parse first, falling back to
-/// lenient repair (unquoted `null`/numeric keys, `NaN`/`Infinity`, trailing commas).
+/// lenient repair (JSONC `//`/`/* */` comments, Postman `{{var}}`, unquoted `null`/numeric keys, `NaN`, trailing commas).
 pub fn validate_json_lenient(raw: &str) -> bool {
     if serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok() {
         return true;
@@ -746,7 +1273,7 @@ pub fn validate_json_lenient(raw: &str) -> bool {
 }
 
 /// Fast two-tier JSON parser: strict `serde_json` first, falling back to lenient repair
-/// for real-world debug responses containing unquoted `null` keys, numeric keys, `NaN`, etc.
+/// for real-world Postman/Apifox/debug responses (JSONC comments, `{{var}}`, unquoted keys, `NaN`, etc.).
 pub fn parse_value_lenient(raw: &str) -> Result<Value, String> {
     match serde_json::from_str::<Value>(raw) {
         Ok(v) => Ok(v),
@@ -758,7 +1285,9 @@ pub fn parse_value_lenient(raw: &str) -> Result<Value, String> {
     }
 }
 
-/// Linear O(N) sanitizer that repairs common non-standard debug JSON outside string literals:
+/// Linear O(N) sanitizer that repairs common non-standard debug & Postman/JSONC JSON outside string literals:
+/// - Single-line `// ...` and block `/* ... */` comments (never touches `//` inside quoted strings)
+/// - Unquoted Postman/Apifox `{{variable}}` value placeholders
 /// - Unquoted object keys such as `{null: ...}`, `{123: ...}`, `{true: ...}`, `{foo: ...}`
 /// - Bare `NaN`, `Infinity`, `-Infinity` float literals
 /// - Python/JS literals (`None`, `True`, `False`, `undefined`)
@@ -800,6 +1329,53 @@ pub fn sanitize_lenient_json(input: &str) -> String {
             out.push(b);
             i += 1;
             continue;
+        }
+
+        // 2b. Single-line JSONC comment `// ...` (preserves `expect_key` state)
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        // 2c. Block JSONC comment `/* ... */` (preserves `expect_key` state)
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    out.push(b'\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+
+        // 2d. Unquoted Postman/Apifox `{{variable}}` value placeholder -> `"{{variable}}"`
+        if !expect_key && b == b'{' && i + 1 < len && bytes[i + 1] == b'{' {
+            let mut j = i + 2;
+            let max_end = (i + 128).min(len);
+            let mut closed = None;
+            while j + 1 < max_end {
+                let c = bytes[j];
+                if c == b'\n' || c == b'\r' || c == b'"' || c == b'\\' {
+                    break;
+                }
+                if c == b'}' && bytes[j + 1] == b'}' {
+                    closed = Some(j + 2);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(end_idx) = closed {
+                out.push(b'"');
+                out.extend_from_slice(&bytes[i..end_idx]);
+                out.push(b'"');
+                i = end_idx;
+                continue;
+            }
         }
 
         // 3. Structural delimiters
@@ -864,14 +1440,13 @@ pub fn sanitize_lenient_json(input: &str) -> String {
             }
             if look < len && bytes[look] == b':' && i > start {
                 let tok = &input[start..i];
-                out.push(b'"');
-                for ch in tok.bytes() {
-                    if ch == b'"' || ch == b'\\' {
-                        out.push(b'\\');
-                    }
-                    out.push(ch);
+                if !tok.contains('\\') && !tok.contains('"') {
+                    out.push(b'"');
+                    out.extend_from_slice(tok.as_bytes());
+                    out.push(b'"');
+                } else {
+                    out.extend_from_slice(tok.as_bytes());
                 }
-                out.push(b'"');
                 expect_key = false;
                 continue;
             } else {
@@ -1060,5 +1635,116 @@ mod tests {
                 .unwrap(),
             "{null: not_touched}"
         );
+    }
+
+    #[test]
+    fn unescapes_quoted_unwrapped_multilayer_and_log_embedded_json() {
+        // 1. Plain valid JSON returns None (never hijacked)
+        assert!(unescape_escaped_json(r#"{"code":200,"msg":"ok"}"#).is_none());
+
+        // 2. Quoted single-layer escaped JSON string
+        let quoted = r#""{\"code\":200,\"msg\":\"line1\\nline2\",\"user\":{\"id\":42}}""#;
+        let ext1 = unescape_escaped_json(quoted).expect("quoted escaped json");
+        assert_eq!(ext1.layers, 1);
+        assert!(!ext1.from_log_line);
+        let (s1, sum1) = JsonSession::parse(quoted, "剪贴板").unwrap();
+        assert!(sum1.source_label.contains("已反转义"));
+        assert_eq!(
+            s1.serialize_node_for_copy("$.user.id", "raw").unwrap(),
+            "42"
+        );
+        assert_eq!(
+            s1.serialize_node_for_copy("$.msg", "raw").unwrap(),
+            "line1\nline2"
+        );
+
+        // 3. Unwrapped escaped JSON (no outer quotes, as copied inside log quotes)
+        let unwrapped = r#"{\"code\":0,\"city\":\"\u6210\u90fd\",\"items\":[1,2,3]}"#;
+        let ext2 = unescape_escaped_json(unwrapped).expect("unwrapped escaped json");
+        assert_eq!(ext2.layers, 1);
+        let (s2, _) = JsonSession::parse(unwrapped, "剪贴板").unwrap();
+        assert_eq!(s2.serialize_node_for_copy("$.city", "raw").unwrap(), "成都");
+
+        // 4. Double-escaped unwrapped JSON (`\\\"`)
+        let dbl = r#"{\\\"ok\\\":true,\\\"count\\\":7}"#;
+        let ext3 = unescape_escaped_json(dbl).expect("double escaped json");
+        assert_eq!(ext3.layers, 2);
+        let (s3, sum3) = JsonSession::parse(dbl, "日志").unwrap();
+        assert!(sum3.source_label.contains("2层"));
+        assert_eq!(s3.serialize_node_for_copy("$.count", "raw").unwrap(), "7");
+
+        // 5. Embedded quoted escaped JSON inside log line
+        let log_q = r#"2026-11-30 19:20:01 [INFO] ApiClient - resp="{\"status\":\"ok\",\"orderId\":\"ORD-99\"}" cost=18ms"#;
+        let ext4 = unescape_escaped_json(log_q).expect("log quoted json");
+        assert!(ext4.from_log_line);
+        let (s4, sum4) = JsonSession::parse(log_q, "剪贴板").unwrap();
+        assert!(sum4.source_label.contains("日志提取反转义"));
+        assert_eq!(
+            s4.serialize_node_for_copy("$.orderId", "raw").unwrap(),
+            "ORD-99"
+        );
+
+        // 6. Embedded unquoted escaped JSON with brace inside string value
+        let log_raw = r#"2026-11-30 [ERROR] body={\"code\":500,\"msg\":\"brace } inside\"} traceId=xyz"#;
+        let ext5 = unescape_escaped_json(log_raw).expect("log unquoted json");
+        assert!(ext5.from_log_line);
+        let (s5, _) = JsonSession::parse(log_raw, "剪贴板").unwrap();
+        assert_eq!(
+            s5.serialize_node_for_copy("$.msg", "raw").unwrap(),
+            "brace } inside"
+        );
+
+        // 7. Sloppy single-escaped `\n` inside JSON string value
+        let sloppy = r#"{\"msg\":\"hello\nworld\",\"ok\":true}"#;
+        let ext6 = unescape_escaped_json(sloppy).expect("sloppy escaped json");
+        let (s6, _) = JsonSession::parse(&ext6.unescaped_json, "sloppy").unwrap();
+        assert_eq!(s6.serialize_node_for_copy("$.ok", "raw").unwrap(), "true");
+    }
+
+    #[test]
+    fn parses_postman_jsonc_with_comments_trailing_commas_and_template_vars() {
+        let postman = r#"{
+    "uid": 2653761,
+    // "limit": 12,
+    "config_id":"63",
+    "get_mode": 2,
+    // "sex": 0,
+    "sleep_timeout":5,
+    // "regulatory_level": 1,
+    "channel_enter_source": "197",
+    "svr_info": "req_cli_type:{{req_cli_type}},req_market_id:{{req_market_id}},req_cli_ver:{{versionInt}},req_dev_id:Yb8HDmdE9dpJ0Z1v/ooBLQ=="
+}"#;
+        assert!(looks_like_json_container(postman));
+        assert!(validate_json_lenient(postman));
+        let (sess, sum) = JsonSession::parse(postman, "Postman").unwrap();
+        assert_eq!(sum.root_type, "object");
+        assert_eq!(sum.root_child_count, 6);
+        assert_eq!(sess.serialize_node_for_copy("$.uid", "raw").unwrap(), "2653761");
+        assert!(sess
+            .serialize_node_for_copy("$.svr_info", "raw")
+            .unwrap()
+            .contains("Yb8HDmdE9dpJ0Z1v/ooBLQ=="));
+
+        // Block comments, leading/trailing comments, trailing comma after commenting last key,
+        // URL with `//` inside string, and unquoted Postman `{{var}}` values
+        let tricky = r#"// Postman body
+{
+    "url": "https://api.example.com/v1//recall",
+    /* block comment
+       spanning lines */
+    "uid": {{uid}},
+    "tags": [{{tag1}}, "ok",],
+    // "disabled_tail": true
+}
+// trailing note"#;
+        assert!(looks_like_json_container(tricky.trim()));
+        assert!(validate_json_lenient(tricky));
+        let (s2, _) = JsonSession::parse(tricky, "tricky").unwrap();
+        assert_eq!(
+            s2.serialize_node_for_copy("$.url", "raw").unwrap(),
+            "https://api.example.com/v1//recall"
+        );
+        assert_eq!(s2.serialize_node_for_copy("$.uid", "raw").unwrap(), "{{uid}}");
+        assert_eq!(s2.serialize_node_for_copy("$.tags[0]", "raw").unwrap(), "{{tag1}}");
     }
 }

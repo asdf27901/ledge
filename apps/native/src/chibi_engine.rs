@@ -6,8 +6,8 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::HashMap;
 use std::io::Cursor;
 use tiny_skia::{
-    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
-    Stroke, Transform,
+    Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Paint,
+    PathBuilder, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform,
 };
 
 const UP_SYLPHY: &[u8] = include_bytes!("../assets/chibi/rig_up_sylphy.png");
@@ -189,6 +189,33 @@ struct ActorRuntime {
     anim_frame_idx: usize,
     anim_accum: f32,
     event_locked: bool,
+    // Dynamic bidirectional vertical wind-tunnel kinematics (free-roaming overtaking!)
+    wt_y: f32,
+    wt_vy: f32,
+    wt_target_y: f32,
+    wt_x: f32,
+    wt_target_x: f32,
+    wt_timer: f32,
+    wt_spin: f32,
+    wt_flip: bool,
+    wt_event_fx: Option<(ChibiEvent, f32)>,
+    // Horizontal headwind tunnel kinematics during typing combo (struggling walk + random blow-away!)
+    hw_offset_x: f32,
+    hw_vx: f32,
+    hw_air_y: f32,
+    hw_vy: f32,
+    hw_spin: f32,
+    hw_blown: bool,
+    hw_gust_cd: f32,
+}
+
+#[derive(Clone)]
+struct WindStreak {
+    u: f32,
+    v: f32,
+    spd: f32,
+    len: f32,
+    is_dot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -261,7 +288,15 @@ pub struct ChibiEngine {
     single_frame_accum: f32,
     scratch_pixmap: Option<Pixmap>,
     guardian_pixmap: Option<Pixmap>,
-    combo_flame_pixmap: Option<Pixmap>,
+    wind_tunnel_pixmap: Option<Pixmap>,
+    /// Dynamic vertical wind-tunnel airflow state (+1.0 updraft, 0.0 zero-G, -1.0 downdraft)
+    wind_dir: f32,
+    wind_cycle_t: f32,
+    wind_streaks: Vec<WindStreak>,
+    /// Live typing combo tier (0..=3) for Style 2 speed streaks & turbo airflow tinting
+    combo_tier_hint: u8,
+    /// Smooth horizontal headwind tunnel strength (0.0..=1.0) during typing combo
+    hw_wind_strength: f32,
     /// Optional live cursor gaze target inside the collapsed runway: (local_x, local_y, attentive_drag)
     gaze_target: Option<(f32, f32, bool)>,
     /// Smooth typing intensity in 0.0..=1.0 driven by non-blocking key-pulse rate
@@ -354,6 +389,18 @@ impl ChibiEngine {
             },
         );
 
+        let mut rng = Rng(0xA53C_19F7);
+        let mut wind_streaks = Vec::with_capacity(24);
+        for i in 0..24 {
+            wind_streaks.push(WindStreak {
+                u: rng.range(0.10, 0.90),
+                v: rng.f32(),
+                spd: rng.range(0.42, 0.98),
+                len: rng.range(9.0, 19.0),
+                is_dot: i % 3 == 0,
+            });
+        }
+
         Self {
             builtins,
             custom_actors: HashMap::new(),
@@ -361,7 +408,7 @@ impl ChibiEngine {
             runtimes: HashMap::new(),
             projectiles: Vec::new(),
             sparks: Vec::new(),
-            rng: Rng(0xA53C_19F7),
+            rng,
             global_clock: 0.0,
             squad_patrol_x: 28.0,
             squad_patrol_dir: 1.0,
@@ -369,7 +416,12 @@ impl ChibiEngine {
             single_frame_accum: 0.0,
             scratch_pixmap: None,
             guardian_pixmap: None,
-            combo_flame_pixmap: None,
+            wind_tunnel_pixmap: None,
+            wind_dir: 1.0,
+            wind_cycle_t: 0.0,
+            wind_streaks,
+            combo_tier_hint: 0,
+            hw_wind_strength: 0.0,
             gaze_target: None,
             typing_intensity: 0.0,
             preview_spec: None,
@@ -384,178 +436,22 @@ impl ChibiEngine {
         self.typing_intensity = intensity.clamp(0.0, 1.0);
     }
 
-    /// Returns `(tier, sample_combo)` cycling across all 3 flame tiers for the Settings preview strip.
-    pub fn demo_combo_tier(&self) -> (u8, u32) {
-        let cyc = (self.global_clock * 0.14).fract();
-        if cyc < 0.30 {
-            (1, 24)
-        } else if cyc < 0.65 {
-            (2, 60)
-        } else {
-            (3, 150)
-        }
+    pub fn set_combo_tier(&mut self, tier: u8) {
+        self.combo_tier_hint = tier.min(3);
     }
 
-    /// Renders a blazing 2× supersampled Skia flame strip directly for the bottom combo banner
-    /// (zero overlap with characters on the top runway, keeping Eris's Crimson Touki distinct!).
-    pub fn render_combo_flame_strip(
-        &mut self,
-        css_w: f32,
-        css_h: f32,
-        tier: u8,
-        heat: f32,
-    ) -> Image {
-        if tier == 0 || css_w < 32.0 || css_h < 10.0 {
-            return Image::default();
+    /// Returns `(tier, sample_combo, decay)` cycling across all 3 Style 2 combo tiers for Settings preview.
+    pub fn demo_combo_tier(&self) -> (u8, u32, f32) {
+        let cyc = (self.global_clock * 0.14).fract();
+        let sub = (cyc * 3.0).fract();
+        let decay = (1.0 - sub * 0.55).clamp(0.25, 1.0);
+        if cyc < 0.33 {
+            (1, 24, decay)
+        } else if cyc < 0.67 {
+            (2, 64, decay)
+        } else {
+            (3, 148, decay)
         }
-        let ss: f32 = 2.0;
-        let pw = (css_w * ss).round().max(4.0) as u32;
-        let ph = (css_h * ss).round().max(4.0) as u32;
-        let mut pixmap = match self.combo_flame_pixmap.take() {
-            Some(mut pm) if pm.width() == pw && pm.height() == ph => {
-                pm.fill(Color::TRANSPARENT);
-                pm
-            }
-            _ => match Pixmap::new(pw, ph) {
-                Some(pm) => pm,
-                None => return Image::default(),
-            },
-        };
-
-        let heat = heat.clamp(0.35, 1.0);
-        let clock = self.global_clock;
-        let (c_outer, c_mid, c_core, c_spark) = match tier {
-            3 => (
-                hex_color("#0284c7"),
-                hex_color("#38bdf8"),
-                hex_color("#e0f2fe"),
-                hex_color("#fef08a"),
-            ),
-            2 => (
-                hex_color("#dc2626"),
-                hex_color("#f97316"),
-                hex_color("#fef08a"),
-                hex_color("#fde68a"),
-            ),
-            _ => (
-                hex_color("#ea580c"),
-                hex_color("#fb923c"),
-                hex_color("#fef3c7"),
-                hex_color("#fde68a"),
-            ),
-        };
-
-        // Top subtle heat-tinted divider hairline
-        draw_line(
-            &mut pixmap,
-            ss,
-            0.0,
-            0.6,
-            css_w,
-            0.6,
-            1.0,
-            with_alpha(c_mid, 0.35 * heat),
-        );
-
-        // Molten horizon glow hugging the bottom edge of the combo strip
-        draw_line(
-            &mut pixmap,
-            ss,
-            4.0,
-            css_h - 1.5,
-            css_w - 4.0,
-            css_h - 1.5,
-            4.5,
-            with_alpha(c_outer, 0.45 * heat),
-        );
-        draw_line(
-            &mut pixmap,
-            ss,
-            8.0,
-            css_h - 0.8,
-            css_w - 8.0,
-            css_h - 0.8,
-            1.8,
-            with_alpha(c_core, 0.72 * heat),
-        );
-
-        // Organic layered tapered flame tongues dancing upward from bottom edge:
-        // count scales proportionally with strip width so flames stay sharp & spiky!
-        let count: usize = ((css_w / 12.5).round() as usize).clamp(16, 36);
-        let tier_h = match tier {
-            3 => 0.96,
-            2 => 0.82,
-            _ => 0.68,
-        };
-        for k in 0..count {
-            let u = (k as f32 + 0.5) / count as f32; // 0..1 across strip
-            let nx = (u - 0.5) * 2.0; // -1..1
-            let flank_boost = if nx.abs() > 0.36 {
-                0.78 + ((nx.abs() - 0.36) / 0.64) * 0.26
-            } else {
-                0.42 + (nx.abs() / 0.36) * 0.24
-            };
-            let phase = clock * (5.2 + (k % 5) as f32 * 0.78) + k as f32 * 1.63;
-            let flicker = 0.66 + 0.34 * phase.sin().abs();
-            let bx = u * css_w;
-            let h = css_h * tier_h * flank_boost * flicker * (0.80 + 0.20 * heat);
-            let half_w = (css_w / count as f32) * (0.56 + 0.08 * tier as f32);
-            let sway = (phase * 0.75).cos() * (2.6 + tier as f32 * 0.6);
-
-            draw_flame_tongue(
-                &mut pixmap,
-                ss,
-                bx,
-                css_h + 1.0,
-                half_w,
-                h,
-                sway,
-                with_alpha(c_outer, 0.78 * heat),
-            );
-            draw_flame_tongue(
-                &mut pixmap,
-                ss,
-                bx,
-                css_h + 1.0,
-                half_w * 0.66,
-                h * 0.72,
-                sway * 0.78,
-                with_alpha(c_mid, 0.86 * heat),
-            );
-            if tier >= 2 || k % 2 == 0 {
-                draw_flame_tongue(
-                    &mut pixmap,
-                    ss,
-                    bx,
-                    css_h + 1.0,
-                    half_w * 0.34,
-                    h * 0.44,
-                    sway * 0.55,
-                    with_alpha(c_core, 0.90 * heat),
-                );
-            }
-        }
-
-        // Rising glowing ember sparks drifting smoothly across the strip
-        let sparks_n: usize = match tier {
-            3 => 18,
-            2 => 14,
-            _ => 8,
-        };
-        for s in 0..sparks_n {
-            let su = (clock * (0.55 + (s % 4) as f32 * 0.16) + s as f32 * 0.37).fract();
-            let base_u = ((s as f32 * 0.618_034) + 0.07).fract();
-            let sx = base_u * css_w + (su * 5.2 + s as f32).sin() * 4.5;
-            let sy = css_h - 2.0 - su * (css_h - 3.5);
-            let a = (su * std::f32::consts::PI).sin() * heat;
-            let r = if s % 3 == 0 { 1.6 } else { 1.1 };
-            let col = if s % 2 == 0 { c_spark } else { c_core };
-            draw_circle_fill(&mut pixmap, ss, sx, sy, r, with_alpha(col, a * 0.92));
-        }
-
-        let img = pixmap_to_slint_image(&pixmap);
-        self.combo_flame_pixmap = Some(pixmap);
-        img
     }
 
     pub fn clear_action_preview(&mut self) {
@@ -722,6 +618,28 @@ impl ChibiEngine {
             rt.duration = dur;
             rt.shots_fired = 0;
             rt.event_locked = true;
+            // Also trigger exciting free-roaming wind-tunnel reaction!
+            match ev {
+                ChibiEvent::HeadPat => {
+                    rt.wt_vy = -0.75;
+                    rt.wt_spin = if self.rng.f32() < 0.5 { 1.0 } else { -1.0 } * std::f32::consts::TAU;
+                    rt.wt_event_fx = Some((ChibiEvent::HeadPat, 1.8));
+                }
+                ChibiEvent::TypingBurst => {
+                    rt.wt_target_y = self.rng.range(0.12, 0.88);
+                    rt.wt_target_x = self.rng.range(0.22, 0.78);
+                    rt.wt_timer = self.rng.range(0.7, 1.3);
+                    rt.wt_event_fx = Some((ChibiEvent::TypingBurst, 2.2));
+                }
+                ChibiEvent::DrinkWater => {
+                    rt.wt_event_fx = Some((ChibiEvent::DrinkWater, 3.2));
+                }
+                _ => {
+                    rt.wt_target_y = self.rng.range(0.14, 0.86);
+                    rt.wt_timer = self.rng.range(1.0, 1.8);
+                    rt.wt_event_fx = Some((ev, 2.2));
+                }
+            }
 
             if matches!(
                 ev,
@@ -820,6 +738,22 @@ impl ChibiEngine {
             anim_frame_idx: 0,
             anim_accum: 0.0,
             event_locked: false,
+            wt_y: 0.5,
+            wt_vy: 0.0,
+            wt_target_y: 0.5,
+            wt_x: 0.5,
+            wt_target_x: 0.5,
+            wt_timer: 2.0,
+            wt_spin: 0.0,
+            wt_flip: flip,
+            wt_event_fx: None,
+            hw_offset_x: 0.0,
+            hw_vx: 0.0,
+            hw_air_y: 0.0,
+            hw_vy: 0.0,
+            hw_spin: 0.0,
+            hw_blown: false,
+            hw_gust_cd: 2.0,
         };
 
         draw_actor(
@@ -1111,6 +1045,26 @@ impl ChibiEngine {
 
         let bottom_y = css_h - if compact { 1.5 } else { 3.0 };
 
+        // Smooth horizontal headwind tunnel strength during typing combo (walking into headwind + random blow-away!)
+        let target_hw = if !compact && settings.fx.run_anim {
+            if self.combo_tier_hint > 0 {
+                (0.50 + self.combo_tier_hint as f32 * 0.17).clamp(0.0, 1.0)
+            } else if settings.typing_rhythm_enabled && self.typing_intensity >= 0.32 {
+                self.typing_intensity
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let hw_rate = if target_hw > self.hw_wind_strength { 5.5 } else { 2.6 };
+        self.hw_wind_strength += (target_hw - self.hw_wind_strength) * (dt * hw_rate).clamp(0.0, 1.0);
+        if self.hw_wind_strength < 0.01 && target_hw == 0.0 {
+            self.hw_wind_strength = 0.0;
+        }
+        let hw_strength = self.hw_wind_strength;
+        let hw_active = !compact && settings.fx.run_anim && hw_strength > 0.06;
+
         // Subtle runway track line (kept clean so character skills & Eris's Crimson Touki never clash!)
         if !compact {
             let line_col = if is_dark {
@@ -1118,7 +1072,64 @@ impl ChibiEngine {
             } else {
                 Color::from_rgba8(0, 0, 0, 22)
             };
-            draw_line(&mut pixmap, ss, 6.0, bottom_y + 0.6, css_w - 6.0, bottom_y + 0.6, 0.9, line_col);
+            draw_line(&mut pixmap, ss, 12.0, bottom_y + 0.6, css_w, bottom_y + 0.6, 0.9, line_col);
+
+            // Horizontal headwind tunnel mist + rushing right-to-left gale streaks during typing combo!
+            if hw_active {
+                let streak_col = match self.combo_tier_hint {
+                    3 => hex_color("#38bdf8"),
+                    2 => hex_color("#f97316"),
+                    1 => hex_color("#10b981"),
+                    _ => if is_dark { hex_color("#38bdf8") } else { hex_color("#0ea5e9") },
+                };
+                let vent_w = (54.0 + hw_strength * 24.0).min(css_w * 0.45);
+                fill_linear_gradient_rect(
+                    &mut pixmap,
+                    ss,
+                    css_w - vent_w,
+                    0.0,
+                    vent_w,
+                    css_h,
+                    css_w,
+                    css_h * 0.5,
+                    css_w - vent_w,
+                    css_h * 0.5,
+                    with_alpha(streak_col, hw_strength * if is_dark { 0.24 } else { 0.16 }),
+                    Color::TRANSPARENT,
+                );
+                let count = if self.combo_tier_hint >= 3 {
+                    18
+                } else if self.combo_tier_hint >= 2 {
+                    14
+                } else {
+                    10
+                };
+                for k in 0..count {
+                    let seed = k as f32;
+                    let spd = 0.72 + (k % 4) as f32 * 0.32 + hw_strength * 1.1;
+                    let u = 1.0 - (self.global_clock * 0.24 * spd + seed * 0.37).fract();
+                    let sx = u * (css_w + 40.0) - 20.0;
+                    let sy = 4.0 + ((seed * 0.618_034).fract()) * (bottom_y - 7.0).max(8.0);
+                    let len = (14.0 + (k % 3) as f32 * 10.0) * (0.7 + hw_strength * 0.65);
+                    let alpha = (u * (1.0 - u) * 4.0).clamp(0.0, 1.0)
+                        * hw_strength
+                        * if is_dark { 0.72 } else { 0.52 };
+                    if k % 5 == 0 {
+                        draw_circle_fill(&mut pixmap, ss, sx, sy, 1.25, with_alpha(streak_col, alpha));
+                    } else {
+                        draw_tapered_lance(
+                            &mut pixmap,
+                            ss,
+                            sx + len,
+                            sy,
+                            sx,
+                            sy,
+                            if k % 3 == 0 { 1.2 } else { 0.8 },
+                            with_alpha(if k % 4 == 0 { Color::WHITE } else { streak_col }, alpha),
+                        );
+                    }
+                }
+            }
         }
 
         let total = actors.len();
@@ -1128,11 +1139,18 @@ impl ChibiEngine {
             settings.showcase_mode
         };
 
+        let mut blown_count: usize = actors
+            .iter()
+            .filter(|sp| self.runtimes.get(&sp.id).map(|r| r.hw_blown).unwrap_or(false))
+            .count();
+
         for (idx, spec) in actors.iter().enumerate() {
             // Ensure runtime exists
             if !self.runtimes.contains_key(&spec.id) {
                 let start_act = initial_action_for(spec.style);
                 let px = 22.0 + ((css_w - 44.0).max(10.0) * (idx as f32 + 0.5)) / total.max(1) as f32;
+                let init_y = (0.13 + 0.74 * (idx as f32 + 0.5) / total.max(1) as f32).clamp(0.10, 0.90);
+                let init_x = if idx % 2 == 0 { 0.30 } else { 0.70 };
                 self.runtimes.insert(
                     spec.id.clone(),
                     ActorRuntime {
@@ -1146,6 +1164,22 @@ impl ChibiEngine {
                         anim_frame_idx: 0,
                         anim_accum: 0.0,
                         event_locked: false,
+                        wt_y: init_y,
+                        wt_vy: self.rng.range(-0.20, 0.20),
+                        wt_target_y: init_y,
+                        wt_x: init_x,
+                        wt_target_x: 1.0 - init_x,
+                        wt_timer: self.rng.range(1.0, 2.5),
+                        wt_spin: 0.0,
+                        wt_flip: idx % 2 == 1,
+                        wt_event_fx: None,
+                        hw_offset_x: 0.0,
+                        hw_vx: 0.0,
+                        hw_air_y: 0.0,
+                        hw_vy: 0.0,
+                        hw_spin: 0.0,
+                        hw_blown: false,
+                        hw_gust_cd: self.rng.range(0.8, 2.8),
                     },
                 );
             }
@@ -1487,31 +1521,163 @@ impl ChibiEngine {
                 }
             }
 
-            // Render this character + their lore-accurate FX!
-            let active_rt = draw_rt_override.as_ref().unwrap_or(rt);
-            draw_actor(
-                &mut pixmap,
-                ss,
-                spec,
-                active_rt,
-                cx,
-                bottom_y,
-                target_char_h,
-                flip,
-                settings.fx.run_anim,
-                is_dark,
-                compact,
-            );
-            if draw_rt_override.is_some() {
-                let bob = (self.global_clock * 2.4 + idx as f32).sin() * 1.4;
-                draw_circle_fill(
+            // Render this character (Horizontal Headwind Struggle/Blow-Away OR Normal Showcase!)
+            if hw_active || rt.hw_blown || rt.hw_offset_x.abs() > 0.4 || rt.hw_air_y > 0.2 {
+                // Step headwind struggle & random gust blow-away physics!
+                let max_air = (css_h - target_char_h * 0.65).clamp(8.0, 22.0);
+                let min_off = 16.0 - cx;
+                if hw_active {
+                    rt.hw_gust_cd = (rt.hw_gust_cd - dt).max(0.0);
+                    if !rt.hw_blown {
+                        // Chance of sudden random gust blowing this character backward through the air!
+                        let gust_rate = match self.combo_tier_hint {
+                            3 => 0.58,
+                            2 => 0.40,
+                            1 => 0.24,
+                            _ => 0.22,
+                        };
+                        if rt.hw_gust_cd <= 0.0
+                            && blown_count < 2
+                            && cx + rt.hw_offset_x > 34.0
+                            && self.rng.f32() < dt * gust_rate * (0.6 + hw_strength * 0.7)
+                        {
+                            rt.hw_blown = true;
+                            blown_count += 1;
+                            rt.hw_vx = -self.rng.range(92.0, 152.0) * (0.72 + hw_strength * 0.45);
+                            rt.hw_vy = self.rng.range(48.0, 72.0);
+                            rt.hw_spin = -0.35;
+                            rt.hw_gust_cd = self.rng.range(2.8, 5.2);
+                            if settings.fx.particles && self.sparks.len() < 32 {
+                                for _ in 0..4 {
+                                    self.sparks.push(Spark {
+                                        x: (cx + rt.hw_offset_x).clamp(14.0, css_w - 14.0),
+                                        y: bottom_y - self.rng.range(4.0, 16.0),
+                                        vx: -self.rng.range(36.0, 82.0),
+                                        vy: self.rng.range(-26.0, -4.0),
+                                        r: self.rng.range(1.1, 1.8),
+                                        life: 0.75,
+                                        color: spec.glow,
+                                    });
+                                }
+                            }
+                        } else {
+                            // Trudge hard rightward into the headwind, fighting periodic mini gusts!
+                            let gust_push = (self.global_clock * 2.1 + idx as f32 * 1.9).sin().max(0.0)
+                                * hw_strength
+                                * 24.0;
+                            let trudge = if rt.hw_offset_x < -2.0 {
+                                28.0 + eff_speed * 2.4
+                            } else {
+                                10.0
+                            };
+                            rt.hw_offset_x = (rt.hw_offset_x + (trudge - gust_push) * dt)
+                                .clamp(min_off, 6.0);
+                            rt.hw_spin *= 0.05_f32.powf(dt);
+                            if settings.fx.particles
+                                && self.sparks.len() < 30
+                                && self.rng.f32() < dt * 4.0 * hw_strength
+                            {
+                                self.sparks.push(Spark {
+                                    x: (cx + rt.hw_offset_x - 4.0).clamp(10.0, css_w - 10.0),
+                                    y: bottom_y - self.rng.range(1.5, 5.0),
+                                    vx: -self.rng.range(28.0, 62.0),
+                                    vy: self.rng.range(-12.0, -2.0),
+                                    r: 1.1,
+                                    life: 0.55,
+                                    color: if is_dark {
+                                        Color::from_rgba8(226, 232, 240, 190)
+                                    } else {
+                                        Color::from_rgba8(100, 116, 139, 170)
+                                    },
+                                });
+                            }
+                        }
+                    } else {
+                        // Airborne & tumbling backward!
+                        rt.hw_vy -= 178.0 * dt;
+                        rt.hw_air_y += rt.hw_vy * dt;
+                        if rt.hw_air_y > max_air {
+                            rt.hw_air_y = max_air;
+                            rt.hw_vy = rt.hw_vy.min(0.0);
+                        }
+                        rt.hw_offset_x += rt.hw_vx * dt;
+                        rt.hw_vx *= 0.42_f32.powf(dt);
+                        if rt.hw_offset_x < min_off {
+                            rt.hw_offset_x = min_off;
+                            rt.hw_vx = rt.hw_vx.abs() * 0.28;
+                        }
+                        rt.hw_spin -= dt * 11.2;
+                        if rt.hw_air_y <= 0.0 {
+                            rt.hw_air_y = 0.0;
+                            rt.hw_vy = 0.0;
+                            rt.hw_vx = 0.0;
+                            rt.hw_spin = 0.0;
+                            rt.hw_blown = false;
+                            blown_count = blown_count.saturating_sub(1);
+                            if settings.fx.particles && self.sparks.len() < 32 {
+                                for _ in 0..3 {
+                                    self.sparks.push(Spark {
+                                        x: (cx + rt.hw_offset_x).clamp(12.0, css_w - 12.0),
+                                        y: bottom_y - 2.0,
+                                        vx: -self.rng.range(18.0, 42.0),
+                                        vy: self.rng.range(-18.0, -6.0),
+                                        r: 1.3,
+                                        life: 0.65,
+                                        color: Color::from_rgba8(203, 213, 225, 200),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Calm recovery back to normal runway position once combo ends
+                    rt.hw_blown = false;
+                    rt.hw_air_y = (rt.hw_air_y - 90.0 * dt).max(0.0);
+                    rt.hw_offset_x *= 0.06_f32.powf(dt);
+                    rt.hw_spin *= 0.04_f32.powf(dt);
+                    if rt.hw_offset_x.abs() < 0.3 {
+                        rt.hw_offset_x = 0.0;
+                    }
+                }
+
+                let draw_cx = (cx + rt.hw_offset_x).clamp(14.0, (css_w - 14.0).max(16.0));
+                draw_headwind_actor(
                     &mut pixmap,
                     ss,
-                    cx + dir_sign * 9.0,
-                    (bottom_y - target_char_h + 4.0 + bob).max(3.0),
-                    1.6,
-                    hex_color("#fbbf24"),
+                    spec,
+                    rt,
+                    draw_cx,
+                    bottom_y,
+                    target_char_h,
+                    hw_strength,
+                    is_dark,
                 );
+            } else {
+                let active_rt = draw_rt_override.as_ref().unwrap_or(rt);
+                draw_actor(
+                    &mut pixmap,
+                    ss,
+                    spec,
+                    active_rt,
+                    cx,
+                    bottom_y,
+                    target_char_h,
+                    flip,
+                    settings.fx.run_anim,
+                    is_dark,
+                    compact,
+                );
+                if draw_rt_override.is_some() {
+                    let bob = (self.global_clock * 2.4 + idx as f32).sin() * 1.4;
+                    draw_circle_fill(
+                        &mut pixmap,
+                        ss,
+                        cx + dir_sign * 9.0,
+                        (bottom_y - target_char_h + 4.0 + bob).max(3.0),
+                        1.6,
+                        hex_color("#fbbf24"),
+                    );
+                }
             }
 
             // Spawn subtle footstep / battle / aura sparks
@@ -1712,6 +1878,667 @@ impl ChibiEngine {
         let img = pixmap_to_slint_image(&pixmap);
         self.scratch_pixmap = Some(pixmap);
         (img, css_w, css_h)
+    }
+
+    /// Logical size of the vertical side-edge wind-tunnel canvas (flush 70px width matching side-tube-w).
+    pub fn compute_wind_tunnel_size(&self, settings: &AppSettings) -> (f32, f32) {
+        let count = self.active_count(settings);
+        if count == 0 {
+            return (0.0, 0.0);
+        }
+        if self.custom_single_media.is_some() {
+            return (70.0, 74.0);
+        }
+        let scale_extra = if settings.character_scale > 38 { 14.0 } else { 0.0 };
+        let h = match count {
+            1 => 104.0,
+            2 => 136.0,
+            3 => 160.0,
+            _ => 184.0,
+        } + scale_extra;
+        (70.0, h)
+    }
+
+    /// Advances the dynamic bidirectional vertical wind-tunnel physics (cycling updraft / zero-G / downdraft
+    /// with free-roaming independent crossing trajectories so vertical order continuously swaps) and renders
+    /// a crisp 2× supersampled `slint::Image`.
+    pub fn step_and_render_wind_tunnel(
+        &mut self,
+        dt: f32,
+        settings: &AppSettings,
+        cpu_pct: f32,
+        is_dark: bool,
+        is_left: bool,
+    ) -> (Image, f32, f32) {
+        let dt = dt.clamp(0.0, 0.05);
+        let (css_w, css_h) = self.compute_wind_tunnel_size(settings);
+        if css_w <= 1.0 || css_h <= 1.0 {
+            return (Image::default(), 0.0, 0.0);
+        }
+
+        if let Some((_, ref frames)) = self.custom_single_media {
+            if frames.len() > 1 && settings.fx.run_anim {
+                self.single_frame_accum += dt;
+                let cur_delay = frames[self.single_frame_idx].delay_sec.max(0.02);
+                if self.single_frame_accum >= cur_delay {
+                    self.single_frame_accum -= cur_delay;
+                    self.single_frame_idx = (self.single_frame_idx + 1) % frames.len();
+                }
+            }
+            let frame = &frames[self.single_frame_idx % frames.len()];
+            return (pixmap_to_slint_image(&frame.pixmap), css_w, css_h);
+        }
+
+        let actors = self.collect_actors(settings);
+        if actors.is_empty() {
+            return (Image::default(), 0.0, 0.0);
+        }
+
+        let ss: f32 = 2.0;
+        let pw = (css_w * ss).round().max(2.0) as u32;
+        let ph = (css_h * ss).round().max(2.0) as u32;
+        let mut pixmap = match self.wind_tunnel_pixmap.take() {
+            Some(mut pm) if pm.width() == pw && pm.height() == ph => {
+                pm.fill(Color::TRANSPARENT);
+                pm
+            }
+            _ => match Pixmap::new(pw, ph) {
+                Some(pm) => pm,
+                None => return (Image::default(), css_w, css_h),
+            },
+        };
+
+        let cpu_boost = if settings.cpu_reactive_speed {
+            (cpu_pct / 100.0) * 0.45
+        } else {
+            0.0
+        };
+        let turbo = if settings.typing_rhythm_enabled {
+            self.typing_intensity
+                .max(if self.combo_tier_hint > 0 {
+                    0.35 + self.combo_tier_hint as f32 * 0.22
+                } else {
+                    0.0
+                })
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let speed_factor = (0.55 + settings.run_speed as f32 * 0.12 + cpu_boost + turbo * 0.95).clamp(0.5, 2.6);
+
+        if settings.fx.run_anim {
+            self.global_clock += dt * (2.6 + settings.run_speed as f32 * 0.65 + turbo * 3.2);
+            self.wind_cycle_t = (self.wind_cycle_t + dt * (1.0 + turbo * 0.45)) % 11.2;
+            let wind_target = if self.wind_cycle_t < 4.5 {
+                1.0 // Strong updraft ↑
+            } else if self.wind_cycle_t < 7.8 {
+                0.06 // Zero-G serene free float ✦
+            } else {
+                -0.88 // Downdraft dive ↓
+            };
+            self.wind_dir += (wind_target - self.wind_dir) * (dt * 2.4).min(1.0);
+        }
+
+        let wind_accent = match self.combo_tier_hint {
+            3 => hex_color("#38bdf8"),
+            2 => hex_color("#f97316"),
+            1 => hex_color("#10b981"),
+            _ => {
+                if self.wind_dir < -0.18 {
+                    hex_color("#818cf8")
+                } else {
+                    hex_color("#38bdf8")
+                }
+            }
+        };
+
+        // 1. Silky smooth dual-end LinearGradient vent mist (zero banded stripes, zero double rails!)
+        let vent_h = 54.0_f32.min(css_h * 0.36);
+        if self.wind_dir > 0.14 {
+            let alpha = (self.wind_dir * (0.20 + turbo * 0.18)).min(0.38) * if is_dark { 1.0 } else { 0.65 };
+            fill_linear_gradient_rect(
+                &mut pixmap,
+                ss,
+                0.0,
+                css_h - vent_h,
+                css_w,
+                vent_h,
+                css_w * 0.5,
+                css_h,
+                css_w * 0.5,
+                css_h - vent_h,
+                with_alpha(wind_accent, alpha),
+                Color::TRANSPARENT,
+            );
+        } else if self.wind_dir < -0.14 {
+            let alpha = (self.wind_dir.abs() * (0.20 + turbo * 0.18)).min(0.38) * if is_dark { 1.0 } else { 0.65 };
+            fill_linear_gradient_rect(
+                &mut pixmap,
+                ss,
+                0.0,
+                0.0,
+                css_w,
+                vent_h,
+                css_w * 0.5,
+                0.0,
+                css_w * 0.5,
+                vent_h,
+                with_alpha(wind_accent, alpha),
+                Color::TRANSPARENT,
+            );
+        }
+
+        // 2. Bidirectional vertical airflow streaks & zero-G air motes
+        let wind_speed = self.wind_dir * (0.95 + turbo * 2.1 + cpu_boost);
+        for s in &mut self.wind_streaks {
+            if settings.fx.run_anim {
+                let step = if wind_speed.abs() < 0.14 {
+                    -0.14 * s.spd
+                } else {
+                    -wind_speed * s.spd
+                };
+                s.v += dt * step;
+                if s.v < -0.10 {
+                    s.v = 1.08;
+                    s.u = self.rng.range(0.12, 0.88);
+                } else if s.v > 1.10 {
+                    s.v = -0.08;
+                    s.u = self.rng.range(0.12, 0.88);
+                }
+            }
+            let sx = s.u * css_w;
+            let sy = s.v * css_h;
+            let env = (s.v.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+            let alpha = env * (0.20 + (wind_speed.abs() * 0.34).min(0.58)) * if is_dark { 1.0 } else { 0.72 };
+            if s.is_dot || self.wind_dir.abs() < 0.20 {
+                draw_circle_fill(&mut pixmap, ss, sx, sy, 1.35, with_alpha(wind_accent, alpha));
+            } else {
+                let sign = if self.wind_dir >= 0.0 { 1.0 } else { -1.0 };
+                let seg = s.len * (0.65 + turbo * 0.65);
+                draw_tapered_lance(
+                    &mut pixmap,
+                    ss,
+                    sx,
+                    sy + sign * seg,
+                    sx,
+                    sy,
+                    0.85,
+                    with_alpha(wind_accent, alpha),
+                );
+            }
+        }
+
+        // 3. Ensure runtimes exist & step free-roaming vertical crossing physics
+        let total = actors.len();
+        let attentive_drag = self.gaze_target.map(|(_, _, att)| att).unwrap_or(false);
+        for (idx, spec) in actors.iter().enumerate() {
+            if !self.runtimes.contains_key(&spec.id) {
+                let init_y = (0.16 + 0.68 * (idx as f32 + 0.5) / total.max(1) as f32).clamp(0.12, 0.88);
+                let init_x = if idx % 2 == 0 { 0.34 } else { 0.66 };
+                self.runtimes.insert(
+                    spec.id.clone(),
+                    ActorRuntime {
+                        action: initial_action_for(spec.style),
+                        timer: self.rng.range(0.0, 0.6),
+                        duration: self.rng.range(2.4, 3.8),
+                        phase: idx as f32 * 1.15,
+                        patrol_x: 32.0,
+                        patrol_dir: 1.0,
+                        shots_fired: 0,
+                        anim_frame_idx: 0,
+                        anim_accum: 0.0,
+                        event_locked: false,
+                        wt_y: init_y,
+                        wt_vy: self.rng.range(-0.22, 0.22),
+                        wt_target_y: init_y,
+                        wt_x: init_x,
+                        wt_target_x: 1.0 - init_x,
+                        wt_timer: self.rng.range(0.8, 2.2),
+                        wt_spin: 0.0,
+                        wt_flip: !is_left,
+                        wt_event_fx: None,
+                        hw_offset_x: 0.0,
+                        hw_vx: 0.0,
+                        hw_air_y: 0.0,
+                        hw_vy: 0.0,
+                        hw_spin: 0.0,
+                        hw_blown: false,
+                        hw_gust_cd: self.rng.range(0.8, 2.6),
+                    },
+                );
+            }
+
+            // Snapshot other actors' target altitudes BEFORE mutating this actor so new targets spread cleanly!
+            let other_targets: Vec<f32> = actors
+                .iter()
+                .filter(|other| other.id != spec.id)
+                .filter_map(|other| self.runtimes.get(&other.id).map(|r| r.wt_target_y))
+                .collect();
+
+            let rt = self.runtimes.get_mut(&spec.id).unwrap();
+            if settings.fx.run_anim {
+                rt.phase += dt * (4.4 + speed_factor * 2.6);
+                rt.timer += dt;
+
+                if let ActorVisual::Animated { frames } = &spec.visual {
+                    if frames.len() > 1 {
+                        rt.anim_accum += dt;
+                        let delay = frames[rt.anim_frame_idx % frames.len()].delay_sec.max(0.02);
+                        if rt.anim_accum >= delay {
+                            rt.anim_accum -= delay;
+                            rt.anim_frame_idx = (rt.anim_frame_idx + 1) % frames.len();
+                        }
+                    }
+                }
+
+                if let Some((ev, rem)) = rt.wt_event_fx {
+                    let next_rem = rem - dt;
+                    if next_rem <= 0.0 {
+                        rt.wt_event_fx = None;
+                    } else {
+                        rt.wt_event_fx = Some((ev, next_rem));
+                    }
+                }
+
+                if attentive_drag {
+                    // Hover attentively in formation when user drags a file toward the side capsule
+                    let slot_y = (0.14 + 0.72 * (idx as f32 + 0.5) / total.max(1) as f32).clamp(0.10, 0.90);
+                    rt.wt_target_y = slot_y;
+                    rt.wt_target_x = 0.50;
+                } else {
+                    rt.wt_timer -= dt * (0.9 + turbo * 0.95);
+                    if rt.wt_timer <= 0.0 {
+                        rt.wt_timer = self.rng.range(1.6, 3.3);
+                        // Pick the least-crowded altitude band far from current wt_y -> graceful spread + constant overtaking!
+                        const BANDS: [f32; 4] = [0.12, 0.37, 0.63, 0.88];
+                        let mut best_y = BANDS[idx % 4];
+                        let mut best_score = -1.0_f32;
+                        for &band in &BANDS {
+                            let cand = (band + self.rng.range(-0.06, 0.06)).clamp(0.09, 0.91);
+                            let move_dist = (cand - rt.wt_y).abs();
+                            if move_dist < 0.18 {
+                                continue;
+                            }
+                            let min_sep = other_targets
+                                .iter()
+                                .map(|&oy| (cand - oy).abs())
+                                .fold(1.0_f32, f32::min);
+                            let score = min_sep * 2.2 + move_dist * 0.45 + self.rng.range(0.0, 0.25);
+                            if score > best_score {
+                                best_score = score;
+                                best_y = cand;
+                            }
+                        }
+                        rt.wt_target_y = best_y;
+                        let next_x = if rt.wt_x < 0.5 {
+                            self.rng.range(0.56, 0.84)
+                        } else {
+                            self.rng.range(0.16, 0.44)
+                        };
+                        rt.wt_flip = next_x < rt.wt_x;
+                        rt.wt_target_x = next_x;
+                        if self.rng.f32() < (0.20 + turbo * 0.20) {
+                            let dir = if self.rng.f32() < 0.5 { 1.0 } else { -1.0 };
+                            rt.wt_spin = dir * std::f32::consts::TAU;
+                        }
+                    }
+                }
+
+                let spring = 2.2 + speed_factor * 1.15 + idx as f32 * 0.14;
+                let wind_bias = -self.wind_dir * 0.06;
+                let desired_y = (rt.wt_target_y + wind_bias).clamp(0.08, 0.92);
+                let ay = (desired_y - rt.wt_y) * spring;
+                rt.wt_vy += ay * dt;
+                rt.wt_vy *= 0.24_f32.powf(dt);
+                rt.wt_y += rt.wt_vy * dt;
+                if rt.wt_y < 0.08 {
+                    rt.wt_y = 0.08;
+                    rt.wt_vy = rt.wt_vy.abs() * 0.50;
+                } else if rt.wt_y > 0.92 {
+                    rt.wt_y = 0.92;
+                    rt.wt_vy = -rt.wt_vy.abs() * 0.50;
+                }
+                rt.wt_x += (rt.wt_target_x - rt.wt_x) * (dt * 2.4).min(1.0);
+                rt.wt_spin *= 0.07_f32.powf(dt);
+                if rt.wt_spin.abs() < 0.015 {
+                    rt.wt_spin = 0.0;
+                }
+            }
+        }
+
+        // Smooth 2D soft pairwise repulsion so the 4 characters fill the 66px tube gracefully & never clump!
+        if settings.fx.run_anim && actors.len() > 1 {
+            let ids: Vec<String> = actors.iter().map(|a| a.id.clone()).collect();
+            let span_x = (css_w - 22.0).max(16.0);
+            let span_y = (css_h - 32.0).max(40.0);
+            for i in 0..ids.len() {
+                for j in (i + 1)..ids.len() {
+                    let (yi, xi) = self
+                        .runtimes
+                        .get(&ids[i])
+                        .map(|r| (r.wt_y, r.wt_x))
+                        .unwrap_or((0.5, 0.5));
+                    let (yj, xj) = self
+                        .runtimes
+                        .get(&ids[j])
+                        .map(|r| (r.wt_y, r.wt_x))
+                        .unwrap_or((0.5, 0.5));
+                    let dx_px = (xi - xj) * span_x;
+                    let dy_px = (yi - yj) * span_y;
+                    let dist = (dx_px * dx_px + dy_px * dy_px).sqrt();
+                    let min_dist = 27.0_f32;
+                    if dist < min_dist {
+                        let overlap = (min_dist - dist) / min_dist;
+                        let nx = if dist > 0.5 { dx_px / dist } else if i % 2 == 0 { -1.0 } else { 1.0 };
+                        let ny = if dist > 0.5 { dy_px / dist } else { -1.0 };
+                        let push_x = (nx * overlap * 1.15 * dt).clamp(-0.08, 0.08);
+                        let push_y = (ny * overlap * 0.85 * dt).clamp(-0.05, 0.05);
+                        if let Some(ri) = self.runtimes.get_mut(&ids[i]) {
+                            ri.wt_x = (ri.wt_x + push_x).clamp(0.14, 0.86);
+                            ri.wt_y = (ri.wt_y + push_y).clamp(0.08, 0.92);
+                        }
+                        if let Some(rj) = self.runtimes.get_mut(&ids[j]) {
+                            rj.wt_x = (rj.wt_x - push_x).clamp(0.14, 0.86);
+                            rj.wt_y = (rj.wt_y - push_y).clamp(0.08, 0.92);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Depth-sort by wt_x and draw all real sprites floating/flying in the wind tunnel!
+        let draw_h = ((settings.character_scale as f32).clamp(28.0, 42.0) * 0.86).clamp(25.0, 34.0);
+        let mut order: Vec<usize> = (0..actors.len()).collect();
+        order.sort_by(|&a, &b| {
+            let xa = self.runtimes.get(&actors[a].id).map(|r| r.wt_x).unwrap_or(0.5);
+            let xb = self.runtimes.get(&actors[b].id).map(|r| r.wt_x).unwrap_or(0.5);
+            xa.partial_cmp(&xb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        for idx in order {
+            let spec = &actors[idx];
+            let Some(rt) = self.runtimes.get(&spec.id) else {
+                continue;
+            };
+            let cx = 14.0 + rt.wt_x * (css_w - 28.0).max(8.0);
+            let cy = 18.0 + rt.wt_y * (css_h - 36.0).max(16.0);
+            let mut flip = rt.wt_flip;
+            if let Some((gx, _, _)) = self.gaze_target {
+                let dx = gx - cx;
+                if dx.abs() > 8.0 {
+                    flip = dx < 0.0;
+                }
+            }
+            draw_wind_tunnel_actor(
+                &mut pixmap,
+                ss,
+                spec,
+                rt,
+                cx,
+                cy,
+                draw_h,
+                flip,
+                settings.fx.run_anim,
+                settings.fx.particles,
+                self.wind_dir,
+                turbo,
+            );
+        }
+
+        let img = pixmap_to_slint_image(&pixmap);
+        self.wind_tunnel_pixmap = Some(pixmap);
+        (img, css_w, css_h)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_wind_tunnel_actor(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    spec: &ActorSpec,
+    rt: &ActorRuntime,
+    cx: f32,
+    cy: f32,
+    draw_h: f32,
+    flip: bool,
+    anim_on: bool,
+    particles_on: bool,
+    wind_dir: f32,
+    turbo: f32,
+) {
+    let scale = draw_h / 31.0;
+
+    // 1. Velocity-driven elemental slipstream trail behind soaring/diving character
+    let vy_abs = rt.wt_vy.abs();
+    if anim_on && (vy_abs > 0.04 || turbo > 0.25) {
+        let trail_len = (vy_abs * 34.0 + turbo * 8.0).clamp(5.0, 26.0);
+        let trail_dir = if vy_abs > 0.03 {
+            -rt.wt_vy.signum()
+        } else {
+            wind_dir.signum()
+        };
+        let alpha = (vy_abs * 1.45 + turbo * 0.35).clamp(0.18, 0.72);
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            cx,
+            cy + trail_dir * trail_len,
+            cx,
+            cy,
+            2.1 * scale,
+            with_alpha(spec.glow, alpha * 0.78),
+        );
+        if particles_on && (vy_abs > 0.14 || turbo > 0.35) {
+            draw_circle_fill(
+                pixmap,
+                ss,
+                cx + (rt.phase * 1.7).sin() * 4.5,
+                cy + trail_dir * (trail_len * 0.75),
+                1.35,
+                with_alpha(spec.glow, alpha * 0.85),
+            );
+        }
+    }
+
+    // Soft floating elemental aura halo when reacting to an event
+    if let Some((ev, rem)) = rt.wt_event_fx {
+        let env = (rem.min(1.0)).clamp(0.0, 1.0);
+        match ev {
+            ChibiEvent::DrinkWater => {
+                let u = (rt.timer * 1.3).fract();
+                draw_circle_stroke(
+                    pixmap,
+                    ss,
+                    cx,
+                    cy,
+                    (10.0 + u * 8.0) * scale,
+                    1.1,
+                    with_alpha(hex_color("#38bdf8"), (1.0 - u) * env * 0.75),
+                );
+            }
+            ChibiEvent::BigJson | ChibiEvent::PomodoroDone | ChibiEvent::StickyPinned => {
+                draw_circle_stroke(
+                    pixmap,
+                    ss,
+                    cx,
+                    cy,
+                    12.5 * scale,
+                    1.2,
+                    with_alpha(spec.glow, env * 0.65),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Real sprite body (articulated floating puppet legs + torso OR spritesheet OR animated GIF)
+    let pitch = if anim_on {
+        spec.upright_lean * 0.55 + (rt.wt_vy * 0.38).clamp(-0.34, 0.34) + rt.wt_spin
+    } else {
+        spec.upright_lean * 0.5
+    };
+    let flutter = if anim_on {
+        (rt.phase * 0.85).sin() * (0.28 + turbo * 0.25)
+    } else {
+        0.0
+    };
+    let sx_signed = if flip { -1.0 } else { 1.0 };
+    let base_y = cy + draw_h * 0.46;
+
+    match &spec.visual {
+        ActorVisual::Puppet { upper, full, .. } => {
+            if anim_on && upper.is_some() {
+                let up = upper.as_ref().unwrap();
+                let aspect = up.pixmap.width() as f32 / up.pixmap.height().max(1) as f32;
+                let draw_w = draw_h * aspect;
+                let left_x = -draw_w * 0.5;
+                let top_y = -draw_h + 1.0;
+                let hip_x = left_x + draw_w * spec.hip_x;
+                let hip_y = top_y + draw_h * spec.hip_y;
+
+                // Weightless dangling & fluttering legs in mid-air!
+                let kick_bias = (-rt.wt_vy * 0.55).clamp(-0.40, 0.45);
+                let far_hip = -0.22 + flutter + kick_bias;
+                let far_knee = 0.28 + (flutter.abs() * 0.45);
+                let near_hip = 0.14 - flutter + kick_bias;
+                let near_knee = 0.24 + (flutter.abs() * 0.40);
+
+                draw_articulated_leg(
+                    pixmap,
+                    ss,
+                    cx,
+                    base_y,
+                    sx_signed,
+                    1.0,
+                    hip_x - 1.1 * scale,
+                    hip_y,
+                    scale,
+                    far_hip,
+                    far_knee,
+                    spec.far_leg,
+                    spec.far_boot,
+                );
+                draw_articulated_leg(
+                    pixmap,
+                    ss,
+                    cx,
+                    base_y,
+                    sx_signed,
+                    1.0,
+                    hip_x + 0.8 * scale,
+                    hip_y,
+                    scale,
+                    near_hip,
+                    near_knee,
+                    spec.leg_color,
+                    spec.boot,
+                );
+
+                let px_w = up.pixmap.width() as f32;
+                let px_h = up.pixmap.height() as f32;
+                let img_sx = draw_w / px_w;
+                let img_sy = draw_h / px_h;
+                let ts = Transform::from_translate(left_x - hip_x, top_y - hip_y)
+                    .pre_scale(img_sx, img_sy)
+                    .post_rotate(pitch.to_degrees())
+                    .post_translate(hip_x, hip_y)
+                    .post_scale(sx_signed, 1.0)
+                    .post_translate(cx, base_y)
+                    .post_scale(ss, ss);
+
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    up.pixmap.as_ref(),
+                    &PixmapPaint {
+                        opacity: 1.0,
+                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        quality: FilterQuality::Bilinear,
+                    },
+                    ts,
+                    None,
+                );
+            } else if let Some(sp) = full.as_ref().or(upper.as_ref()) {
+                let aspect = sp.pixmap.width() as f32 / sp.pixmap.height().max(1) as f32;
+                let draw_w = draw_h * aspect;
+                draw_sprite_transformed(
+                    pixmap,
+                    ss,
+                    &sp.pixmap,
+                    cx,
+                    cy,
+                    draw_w,
+                    draw_h,
+                    sx_signed,
+                    1.0,
+                    pitch,
+                );
+            }
+        }
+        ActorVisual::SpriteSheet {
+            sheet,
+            frame_w,
+            frame_h,
+            fps,
+            row_jump,
+            ..
+        } => {
+            let (row, count) = *row_jump;
+            let col = if anim_on && count > 1 {
+                ((rt.timer * *fps) as u32) % count
+            } else {
+                0
+            };
+            let fw = (*frame_w).max(1);
+            let fh = (*frame_h).max(1);
+            if let Some(sub) = crop_pixmap(&sheet.pixmap, col * fw, row * fh, fw, fh) {
+                let draw_w = draw_h * (fw as f32 / fh as f32);
+                draw_sprite_transformed(pixmap, ss, &sub, cx, cy, draw_w, draw_h, sx_signed, 1.0, pitch);
+            }
+        }
+        ActorVisual::Animated { frames } => {
+            if !frames.is_empty() {
+                let fr = &frames[rt.anim_frame_idx % frames.len()];
+                let aspect = fr.pixmap.width() as f32 / fr.pixmap.height().max(1) as f32;
+                let draw_w = draw_h * aspect;
+                draw_sprite_transformed(
+                    pixmap,
+                    ss,
+                    &fr.pixmap,
+                    cx,
+                    cy,
+                    draw_w,
+                    draw_h,
+                    sx_signed,
+                    1.0,
+                    pitch * 0.4,
+                );
+            }
+        }
+    }
+
+    // 3. Foreground Head-Pat heart / TypingBurst spark pops
+    if let Some((ev, rem)) = rt.wt_event_fx {
+        let env = (rem.min(1.0)).clamp(0.0, 1.0);
+        if ev == ChibiEvent::HeadPat {
+            draw_mini_heart(
+                pixmap,
+                ss,
+                cx + 9.0 * scale,
+                cy - draw_h * 0.42 - (1.8 - rem).max(0.0) * 3.5,
+                2.8 * scale,
+                with_alpha(hex_color("#fb7185"), env),
+            );
+        } else if ev == ChibiEvent::TypingBurst {
+            draw_circle_fill(
+                pixmap,
+                ss,
+                cx + (rt.phase * 2.1).cos() * 10.0,
+                cy + (rt.phase * 2.1).sin() * 10.0,
+                1.6,
+                with_alpha(hex_color("#fbbf24"), env),
+            );
+        }
     }
 }
 
@@ -4482,4 +5309,365 @@ fn draw_mini_heart(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, col: 
     );
     pb.close();
     fill_path(pixmap, ss, &pb, col);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_linear_gradient_rect(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    gx0: f32,
+    gy0: f32,
+    gx1: f32,
+    gy1: f32,
+    c0: Color,
+    c1: Color,
+) {
+    if w <= 0.2 || h <= 0.2 {
+        return;
+    }
+    let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) else {
+        return;
+    };
+    let p0 = Point::from_xy(gx0, gy0);
+    let p1 = Point::from_xy(gx1, gy1);
+    let Some(shader) = LinearGradient::new(
+        p0,
+        p1,
+        vec![GradientStop::new(0.0, c0), GradientStop::new(1.0, c1)],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.shader = shader;
+    paint.anti_alias = true;
+    pixmap.fill_rect(rect, &paint, Transform::from_scale(ss, ss), None);
+}
+
+/// Draws a character either trudging hard forward against a strong right-to-left headwind
+/// OR tumbling airborne backward after being blown away by a sudden gust!
+#[allow(clippy::too_many_arguments)]
+fn draw_headwind_actor(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    spec: &ActorSpec,
+    rt: &ActorRuntime,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    hw_strength: f32,
+    is_dark: bool,
+) {
+    let scale = draw_h / 31.0;
+    let base_y = bottom_y - rt.hw_air_y;
+
+    // Ground shadow shrinks smoothly as character is blown airborne
+    let shadow_s = (1.0 - rt.hw_air_y / (22.0 * scale)).clamp(0.32, 1.0);
+    let shadow_col = if is_dark {
+        Color::from_rgba8(0, 0, 0, 105)
+    } else {
+        Color::from_rgba8(0, 0, 0, 38)
+    };
+    draw_ellipse_fill(
+        pixmap,
+        ss,
+        cx,
+        bottom_y,
+        8.0 * scale * shadow_s,
+        1.5 * shadow_s,
+        shadow_col,
+    );
+
+    // Slipstream wake behind character when blown airborne OR straining hard against the gale
+    if rt.hw_blown {
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            cx + 18.0 * scale,
+            base_y - draw_h * 0.48,
+            cx,
+            base_y - draw_h * 0.48,
+            2.2 * scale,
+            with_alpha(spec.glow, 0.72),
+        );
+    } else if hw_strength > 0.25 {
+        for k in 0..2 {
+            let ly = base_y - draw_h * (0.34 + k as f32 * 0.28);
+            draw_tapered_lance(
+                pixmap,
+                ss,
+                cx + 11.0 * scale,
+                ly,
+                cx - 9.0 * scale,
+                ly,
+                0.95 * scale,
+                with_alpha(spec.glow, 0.45 * hw_strength),
+            );
+        }
+    }
+
+    let (final_lean, far_hip, far_knee, near_hip, near_knee, scale_x, scale_y) = if rt.hw_blown {
+        // Blown away! Tumbling spin + wildly dangling/flailing legs!
+        let flail = (rt.phase * 1.9).sin() * 0.55;
+        (
+            rt.hw_spin,
+            -0.35 + flail,
+            0.55,
+            0.35 - flail,
+            0.55,
+            1.02,
+            0.98,
+        )
+    } else {
+        // Struggling walk leaning heavily forward INTO the right-to-left headwind!
+        let s = (rt.phase * 1.35).sin();
+        let s2 = (rt.phase * 1.35 + std::f32::consts::PI).sin();
+        let shiver = (rt.phase * 3.1).sin() * 0.03 * hw_strength;
+        (
+            0.22 + hw_strength * 0.14 + shiver,
+            s2 * 0.85,
+            (-s2).max(0.0) * 0.88 + 0.22,
+            s * 0.85,
+            (-s).max(0.0) * 0.88 + 0.22,
+            1.04,
+            0.95,
+        )
+    };
+
+    let bob_y = if rt.hw_blown {
+        0.0
+    } else {
+        (rt.phase * 2.7).sin().abs() * 1.6 * scale
+    };
+    let y_draw = base_y - bob_y;
+
+    match &spec.visual {
+        ActorVisual::Puppet { upper, full, .. } => {
+            if let Some(up) = upper.as_ref() {
+                let aspect = up.pixmap.width() as f32 / up.pixmap.height().max(1) as f32;
+                let draw_w = draw_h * aspect;
+                let left_x = -draw_w * 0.5;
+                let top_y = -draw_h + 1.0;
+                let hip_x = left_x + draw_w * spec.hip_x;
+                let hip_y = top_y + draw_h * spec.hip_y;
+
+                if rt.hw_blown {
+                    // Rotate whole tumbling body cleanly around torso center!
+                    if let Some(sp) = full.as_ref().or(upper.as_ref()) {
+                        let f_asp = sp.pixmap.width() as f32 / sp.pixmap.height().max(1) as f32;
+                        draw_sprite_transformed(
+                            pixmap,
+                            ss,
+                            &sp.pixmap,
+                            cx,
+                            y_draw - draw_h * 0.5,
+                            draw_h * f_asp,
+                            draw_h,
+                            scale_x,
+                            scale_y,
+                            final_lean,
+                        );
+                    }
+                } else {
+                    draw_articulated_leg(
+                        pixmap,
+                        ss,
+                        cx,
+                        y_draw,
+                        scale_x,
+                        scale_y,
+                        hip_x - 1.2 * scale,
+                        hip_y,
+                        scale,
+                        far_hip,
+                        far_knee,
+                        spec.far_leg,
+                        spec.far_boot,
+                    );
+                    draw_articulated_leg(
+                        pixmap,
+                        ss,
+                        cx,
+                        y_draw,
+                        scale_x,
+                        scale_y,
+                        hip_x + 0.8 * scale,
+                        hip_y,
+                        scale,
+                        near_hip,
+                        near_knee,
+                        spec.leg_color,
+                        spec.boot,
+                    );
+
+                    let px_w = up.pixmap.width() as f32;
+                    let px_h = up.pixmap.height() as f32;
+                    let img_sx = draw_w / px_w;
+                    let img_sy = draw_h / px_h;
+                    let ts = Transform::from_translate(left_x - hip_x, top_y - hip_y)
+                        .pre_scale(img_sx, img_sy)
+                        .post_rotate(final_lean.to_degrees())
+                        .post_translate(hip_x, hip_y)
+                        .post_scale(scale_x, scale_y)
+                        .post_translate(cx, y_draw)
+                        .post_scale(ss, ss);
+                    pixmap.draw_pixmap(
+                        0,
+                        0,
+                        up.pixmap.as_ref(),
+                        &PixmapPaint {
+                            opacity: 1.0,
+                            blend_mode: tiny_skia::BlendMode::SourceOver,
+                            quality: FilterQuality::Bilinear,
+                        },
+                        ts,
+                        None,
+                    );
+                }
+            } else if let Some(sp) = full.as_ref() {
+                let aspect = sp.pixmap.width() as f32 / sp.pixmap.height().max(1) as f32;
+                draw_sprite_transformed(
+                    pixmap,
+                    ss,
+                    &sp.pixmap,
+                    cx,
+                    y_draw - draw_h * 0.5,
+                    draw_h * aspect,
+                    draw_h,
+                    scale_x,
+                    scale_y,
+                    final_lean,
+                );
+            }
+        }
+        ActorVisual::SpriteSheet {
+            sheet,
+            frame_w,
+            frame_h,
+            fps,
+            row_run,
+            row_jump,
+            ..
+        } => {
+            let (row, count) = if rt.hw_blown { *row_jump } else { *row_run };
+            let col = if count > 1 {
+                ((rt.timer * *fps) as u32) % count
+            } else {
+                0
+            };
+            let fw = (*frame_w).max(1);
+            let fh = (*frame_h).max(1);
+            if let Some(sub) = crop_pixmap(&sheet.pixmap, col * fw, row * fh, fw, fh) {
+                let draw_w = draw_h * (fw as f32 / fh as f32);
+                draw_sprite_transformed(
+                    pixmap,
+                    ss,
+                    &sub,
+                    cx,
+                    y_draw - draw_h * 0.5,
+                    draw_w,
+                    draw_h,
+                    scale_x,
+                    scale_y,
+                    final_lean,
+                );
+            }
+        }
+        ActorVisual::Animated { frames } => {
+            if !frames.is_empty() {
+                let fr = &frames[rt.anim_frame_idx % frames.len()];
+                let aspect = fr.pixmap.width() as f32 / fr.pixmap.height().max(1) as f32;
+                draw_sprite_transformed(
+                    pixmap,
+                    ss,
+                    &fr.pixmap,
+                    cx,
+                    y_draw - draw_h * 0.5,
+                    draw_h * aspect,
+                    draw_h,
+                    scale_x,
+                    scale_y,
+                    final_lean,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wind_tunnel_cycles_airflow_and_swaps_character_vertical_order() {
+        let mut engine = ChibiEngine::new();
+        let settings = AppSettings::default();
+        let (w, h) = engine.compute_wind_tunnel_size(&settings);
+        assert!(w >= 62.0 && w <= 72.0 && h >= 176.0);
+
+        let mut seen_up = false;
+        let mut seen_zero = false;
+        let mut seen_down = false;
+        let mut orders: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+
+        for _ in 0..360 {
+            let (_img, rw, rh) = engine.step_and_render_wind_tunnel(0.04, &settings, 20.0, true, false);
+            assert_eq!(rw, w);
+            assert_eq!(rh, h);
+            if engine.wind_dir > 0.5 {
+                seen_up = true;
+            } else if engine.wind_dir.abs() < 0.25 {
+                seen_zero = true;
+            } else if engine.wind_dir < -0.5 {
+                seen_down = true;
+            }
+            let mut ranked: Vec<(String, f32)> = engine
+                .runtimes
+                .iter()
+                .map(|(k, r)| (k.clone(), r.wt_y))
+                .collect();
+            ranked.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            orders.insert(ranked.into_iter().map(|(k, _)| k).collect());
+        }
+
+        assert!(seen_up, "wind tunnel should visit updraft regime");
+        assert!(seen_zero, "wind tunnel should visit zero-G float regime");
+        assert!(seen_down, "wind tunnel should visit downdraft regime");
+        assert!(
+            orders.len() >= 3,
+            "characters should freely cross and swap vertical order (got {} distinct orders)",
+            orders.len()
+        );
+    }
+
+    #[test]
+    fn horizontal_headwind_struggles_and_blows_characters_away() {
+        let mut engine = ChibiEngine::new();
+        let settings = AppSettings::default();
+        engine.set_combo_tier(3);
+        engine.set_typing_intensity(0.95);
+
+        let mut saw_blown = false;
+        let mut saw_pushed_left = false;
+        for _ in 0..220 {
+            let (_img, rw, rh) = engine.step_and_render(0.03, &settings, 15.0, true, false);
+            assert!(rw > 100.0 && rh >= 40.0);
+            for rt in engine.runtimes.values() {
+                if rt.hw_blown && rt.hw_air_y > 1.0 {
+                    saw_blown = true;
+                }
+                if rt.hw_offset_x < -4.0 {
+                    saw_pushed_left = true;
+                }
+            }
+        }
+        assert!(engine.hw_wind_strength > 0.7);
+        assert!(saw_pushed_left, "headwind should resist forward movement");
+        assert!(saw_blown, "random headwind gusts should blow characters airborne");
+    }
 }

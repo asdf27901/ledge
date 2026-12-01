@@ -122,3 +122,13 @@ export struct RosterRow {
     preview-img: image,
     has-preview: bool,
 }
+
+export struct AppDockRuleRow {
+    id: string,
+    app-name: string,
+    trigger: string,       // "maximized" | "fullscreen" | "any"
+    trigger-label: string, // "最大化/全屏" | "仅真全屏" | "置前时"
+    action: string,        // "right" | "left" | "top" | "hide"
+    action-label: string,  // "右侧风道" | "左侧风道" | "顶部横岛" | "自动隐藏"
+    enabled: bool,
+}

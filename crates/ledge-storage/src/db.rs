@@ -199,8 +199,8 @@ impl LedgeDb {
             .optional()?
         {
             self.conn.execute(
-                "UPDATE clips SET copied_at = ?1, source_app = ?2 WHERE id = ?3",
-                params![now, source_app, existing_id],
+                "UPDATE clips SET kind = ?1, title = ?2, copied_at = ?3, source_app = ?4, pinyin_index = ?5 WHERE id = ?6",
+                params![kind.as_str(), title, now, source_app, py, existing_id],
             )?;
             return self.get_clip(&existing_id)?.ok_or_else(|| anyhow!("missing clip"));
         }

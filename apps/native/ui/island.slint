@@ -1,6 +1,6 @@
 import { LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme, ClipRow, StashRow, CaptureRow, CaptureHostFilter, JsonTreeRow, JsonSearchRow, QuickCmdRow } from "theme.slint";
-import { ActionBtn, IconActionBtn, TabBtn, MatteDivider, ChevronDownIcon, ChevronRightIcon, BracesIcon, ClockIcon, TerminalIcon, HostBadge, PillBadge } from "widgets.slint";
+import { ActionBtn, GhostBtn, SoftPill, IconActionBtn, TabBtn, MatteDivider, ChevronDownIcon, ChevronRightIcon, BracesIcon, ClockIcon, TerminalIcon, HostBadge, PillBadge } from "widgets.slint";
 
 export component IslandWindow inherits Window {
     title: "Ledge";
@@ -13,8 +13,12 @@ export component IslandWindow inherits Window {
     default-font-family: "Microsoft YaHei UI";
 
     // Core layout & aura state
+    in property <string> dock-edge: "top"; // "top" | "right" | "left"
+    in property <bool> dock-transition-hidden: false;
     in-out property <bool> expanded: false;
     in property <float> morph-progress: 0.0; // 0.0=pill, 1.0=full workbench (driven smoothly at 60fps)
+    in property <float> side-notice-morph: 0.0; // 0.0..1.0 pure vertical downward side notice morph
+    in property <length> side-notice-h: 72px;
     in property <length> anim-base-w: 320px;
     in property <length> anim-base-h: 46px;
     in-out property <bool> panel-pinned: false;
@@ -54,12 +58,18 @@ export component IslandWindow inherits Window {
     in property <string> latest-clip-badge: "";
     in property <string> note-banner-text: "";
     in property <string> clock-text: "";
+    in property <string> side-clock-text: "";
+    in property <bool> side-clock-has-secs: false;
+    in property <string> side-date-text: "";
     in property <bool> show-fallback-brand: false;
 
-    // Bottom drop-down notification drawer & smart insights
+    // Bottom / Side unified morphing notification drawer & smart insights
     in property <bool> drawer-visible: false;
     in property <string> drawer-kind: "";
     in property <string> drawer-label: "";
+    in property <string> side-drawer-icon: "";
+    in property <string> side-drawer-title: "";
+    in property <string> side-drawer-sub: "";
     in property <string> drawer-action-label: "";
     in property <string> drawer-secondary-label: "";
     in property <bool> drawer-detail-open: false;
@@ -67,12 +77,17 @@ export component IslandWindow inherits Window {
     in property <float> drawer-progress: 1.0;
     in property <bool> drawer-has-timer: true;
 
-    // File drop hover hint, chibi reaction speech bubble & independent typing combo flame strip
+    // File drop hover hint, chibi reaction speech bubble & frameless Combo Style 2 HUD
     in property <string> drop-hover-hint: "";
     in property <string> chibi-bubble: "";
-    in property <string> combo-bubble-text: "";
-    in property <image> combo-flame-img;
-    in property <int> combo-flame-tier: 0;
+    in property <string> side-bubble-tone: "sky"; // "sky" | "emerald" | "rose" | "amber"
+    in property <string> side-bubble-icon: "";
+    in property <string> side-bubble-title: "";
+    in property <string> side-bubble-sub: "";
+    in property <int> combo-count: 0;
+    in property <int> combo-tier: 0; // 0=hidden, 1=emerald, 2=orange, 3=cyan
+    in property <float> combo-decay: 0.0;
+    in property <float> combo-bump: 0.0;
 
     // FIFO Paste Queue
     in property <bool> queue-mode: false;
@@ -101,8 +116,13 @@ export component IslandWindow inherits Window {
     in property <string> selected-clip-text: "";
     in property <bool> selected-clip-pinned: false;
     in property <bool> selected-clip-is-json: false;
+    in property <string> selected-clip-json-label: "JSON 检索";
     in property <bool> selected-clip-is-image: false;
     in property <image> selected-clip-image;
+    in property <bool> palette-active: false;
+    in property <string> palette-mode-label: "";
+    in property <string> palette-primary-label: "执行";
+    in property <bool> palette-has-copy: false;
     in-out property <bool> confirm-clear-clips: false;
     in-out property <length> clip-scroll-y: 0px;
     in-out property <length> clip-visible-h: 436px;
@@ -118,7 +138,7 @@ export component IslandWindow inherits Window {
     in property <int> captures-total-count: 0;
     in property <[CaptureHostFilter]> capture-host-filters;
     in property <string> capture-host-filter: "";
-    in-out property <bool> json-sidebar-open: true;
+    in-out property <bool> json-sidebar-open: false;
     in property <bool> json-raw-mode: false;
     in-out property <string> json-raw-text: "";
     in property <string> json-summary-tag: "";
@@ -162,8 +182,12 @@ export component IslandWindow inherits Window {
     out property <length> hitbox-y: shell.y;
     out property <length> hitbox-w: shell.width;
     out property <length> hitbox-h: shell.height;
-    out property <length> collapsed-pref-w: collapsed-inner.preferred-width + 4px;
-    out property <length> collapsed-pref-h: collapsed-inner.preferred-height + 2px;
+    out property <length> collapsed-pref-w: root.dock-edge != "top"
+        ? shell.side-collapsed-w
+        : (collapsed-inner.preferred-width + 4px);
+    out property <length> collapsed-pref-h: root.dock-edge != "top"
+        ? shell.side-collapsed-h
+        : (collapsed-inner.preferred-height + 2px);
 
     public function focus-panel() {
         key-scope.focus();
@@ -175,7 +199,7 @@ export component IslandWindow inherits Window {
     callback toggle-panel-pin();
     callback user-input-activity();
     callback open-settings();
-    callback start-drag(float);
+    callback start-drag(float, float);
     callback drawer-hover-changed(bool);
     callback drawer-action();
     callback drawer-secondary-action();
@@ -198,6 +222,7 @@ export component IslandWindow inherits Window {
 
     // Clipboard callbacks
     callback clip-search-changed(string);
+    callback palette-clear();
     callback clip-select(string);
     callback clip-hover-select(string);
     callback clip-move-selection(int);
@@ -247,6 +272,7 @@ export component IslandWindow inherits Window {
 
     // Outer particles & ripple bursts layer (non-interactive)
     Image {
+        visible: !root.dock-transition-hidden;
         width: 100%;
         height: 100%;
         source: root.outer-fx-img;
@@ -306,41 +332,60 @@ export component IslandWindow inherits Window {
             reject
         }
 
-        // Centered Top-Edge Morphing Dynamic Island Shell
+        // Morphing Dynamic Island Shell (supports Top horizontal + Right/Left vertical wind-tunnel!)
         shell := Rectangle {
+            visible: !root.dock-transition-hidden;
+            property <bool> is-side: root.dock-edge != "top";
+            property <bool> is-left: root.dock-edge == "left";
+            property <length> side-tube-w: 70px;
+            property <length> side-collapsed-w: side-tube-w + 2px;
+            property <length> side-collapsed-h: max(96px, side-tube-col.preferred-height + 4px);
+
             property <length> base-w: root.morph-progress > 0.001
-                ? max(120px, root.anim-base-w)
-                : max(120px, collapsed-inner.preferred-width + 4px);
+                ? max(is-side ? 68px : 120px, root.anim-base-w)
+                : (is-side ? side-collapsed-w : max(120px, collapsed-inner.preferred-width + 4px));
             property <length> base-h: root.morph-progress > 0.001
                 ? max(38px, root.anim-base-h)
-                : max(38px, collapsed-inner.preferred-height + 2px);
-            y: 0px;
-            x: (root.width - self.width) / 2;
-            width: base-w + (964px - base-w) * root.morph-progress;
-            height: base-h + (574px - base-h) * root.morph-progress;
-            border-bottom-left-radius: 15px + 3px * root.morph-progress;
-            border-bottom-right-radius: 15px + 3px * root.morph-progress;
+                : (is-side ? side-collapsed-h : max(38px, collapsed-inner.preferred-height + 2px));
+            property <length> exp-w: is-side ? 962px : 964px;
+            property <length> exp-h: is-side ? 576px : 574px;
+
+            x: is-side
+                ? (is-left ? 0px : root.width - self.width)
+                : (root.width - self.width) / 2;
+            y: is-side
+                ? (root.height - self.height) / 2
+                : 0px;
+            width: base-w + (exp-w - base-w) * root.morph-progress;
+            height: base-h + (exp-h - base-h) * root.morph-progress;
+            border-top-left-radius: (is-side && !is-left) ? (16px + 2px * root.morph-progress) : 0px;
+            border-bottom-left-radius: (!is-side || !is-left) ? (15px + 3px * root.morph-progress) : 0px;
+            border-top-right-radius: (is-side && is-left) ? (16px + 2px * root.morph-progress) : 0px;
+            border-bottom-right-radius: (!is-side || is-left) ? (15px + 3px * root.morph-progress) : 0px;
             background: root.rim-glow-on
                 ? @linear-gradient(root.rim-angle, root.aura-c1 0%, root.aura-c2 50%, root.aura-c3 100%)
                 : Theme.border;
             drop-shadow-blur: 16px + 12px * root.morph-progress;
-            drop-shadow-offset-y: 5px + 5px * root.morph-progress;
+            drop-shadow-offset-x: is-side ? (is-left ? 4px : -4px) : 0px;
+            drop-shadow-offset-y: is-side ? 4px : (5px + 5px * root.morph-progress);
             drop-shadow-color: Theme.is-dark ? #00000090 : #00000028;
 
             // Single unified clipped matte surface — zero offscreen FBO opacity layers, zero gradient bleed!
             inner-surface := Rectangle {
-                x: 2px;
-                y: 0px;
-                width: max(0px, parent.width - 4px);
-                height: max(0px, parent.height - 2px);
-                border-bottom-left-radius: 14.5px + 2.5px * root.morph-progress;
-                border-bottom-right-radius: 14.5px + 2.5px * root.morph-progress;
+                x: (root.dock-edge == "left") ? 0px : 2px;
+                y: (root.dock-edge == "top") ? 0px : 2px;
+                width: max(0px, parent.width - (root.dock-edge == "top" ? 4px : 2px));
+                height: max(0px, parent.height - (root.dock-edge == "top" ? 2px : 4px));
+                border-top-left-radius: (root.dock-edge == "right") ? (14.5px + 2.5px * root.morph-progress) : 0px;
+                border-bottom-left-radius: (root.dock-edge != "left") ? (14.5px + 2.5px * root.morph-progress) : 0px;
+                border-top-right-radius: (root.dock-edge == "left") ? (14.5px + 2.5px * root.morph-progress) : 0px;
+                border-bottom-right-radius: (root.dock-edge != "right") ? (14.5px + 2.5px * root.morph-progress) : 0px;
                 background: root.morph-progress >= 0.16 ? Theme.bg : Theme.pill-bg;
                 clip: true;
 
                 // ================= COLLAPSED TOP PILL + BOTTOM DROP-DRAWER =================
                 collapsed-inner := Rectangle {
-                    visible: root.morph-progress < 0.16;
+                    visible: root.dock-edge == "top" && root.morph-progress < 0.16;
                     x: (parent.width - self.width) / 2;
                     y: 0px;
                     width: self.preferred-width;
@@ -358,7 +403,7 @@ export component IslandWindow inherits Window {
 
                         pill-drag := TouchArea {
                             property <bool> dragged: false;
-                            enabled: root.morph-progress < 0.15;
+                            enabled: root.dock-edge == "top" && root.morph-progress < 0.15;
                             width: 100%;
                             height: 100%;
                             mouse-cursor: pointer;
@@ -368,7 +413,10 @@ export component IslandWindow inherits Window {
                                 } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
                                     if (abs((self.mouse-x - self.pressed-x) / 1px) > 4 || abs((self.mouse-y - self.pressed-y) / 1px) > 4) {
                                         self.dragged = true;
-                                        root.start-drag((shell.x + 2px + self.pressed-x) / 1px);
+                                        root.start-drag(
+                                            (shell.x + 2px + self.pressed-x) / 1px,
+                                            (shell.y + self.pressed-y) / 1px
+                                        );
                                     }
                                 }
                             }
@@ -381,23 +429,30 @@ export component IslandWindow inherits Window {
                         }
 
                         HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            spacing: 10px;
-                            alignment: center;
+                            padding: 0px;
+                            spacing: 0px;
 
+                            // Left Chamber: Horizontal Runway / Headwind Tunnel (flush edge-to-edge into full-height divider!)
                             if root.has-chars && root.chibi-w > 0px : Image {
                                 width: root.chibi-w;
-                                height: root.chibi-h;
+                                height: parent.height;
                                 source: root.chibi-img;
-                                image-fit: contain;
+                                image-fit: fill;
                             }
 
+                            // Full-height divider (matches vertical MatteDivider so headwind mist vents cleanly from wall!)
                             if root.has-chars && root.chibi-w > 0px : Rectangle {
                                 width: 1px;
-                                height: 16px;
+                                height: parent.height;
                                 background: Theme.line;
                             }
+
+                            // Right Chamber: Status widgets & expand chevron
+                            HorizontalLayout {
+                                padding-left: root.has-chars && root.chibi-w > 0px ? 12px : 14px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                alignment: center;
 
                             // Optional audio wave bars
                             if root.audio-wave-on : HorizontalLayout {
@@ -527,6 +582,7 @@ export component IslandWindow inherits Window {
                                 icon-color: Theme.muted;
                                 y: (parent.height - self.height) / 2;
                             }
+                            }
                         }
 
                         // Subtle Pomodoro edge progress strip on bottom of pill
@@ -569,7 +625,7 @@ export component IslandWindow inherits Window {
                     }
 
                     // Brief Chibi Reaction Speech Bubble Strip (for non-combo messages like head-pat & queue cleared)
-                    if root.chibi-bubble != "" && !root.drawer-visible && root.combo-flame-tier == 0 && root.drop-hover-hint == "" : Rectangle {
+                    if root.chibi-bubble != "" && !root.drawer-visible && root.drop-hover-hint == "" : Rectangle {
                         height: 26px;
                         background: Theme.sub;
                         MatteDivider { y: 0px; width: 100%; }
@@ -622,7 +678,7 @@ export component IslandWindow inherits Window {
                                         height: 7px;
                                         border-radius: 4px;
                                         y: (parent.height - self.height) / 2;
-                                        background: (root.drawer-kind == "http-json" || root.drawer-kind == "clip-json" || root.drawer-kind == "smart-ts" || root.drawer-kind == "pomo")
+                                        background: (root.drawer-kind == "http-json" || root.drawer-kind == "clip-json" || root.drawer-kind == "smart-escaped-json" || root.drawer-kind == "smart-ts" || root.drawer-kind == "pomo")
                                             ? Theme.emerald : Theme.sky;
                                     }
                                     Text {
@@ -688,53 +744,633 @@ export component IslandWindow inherits Window {
                             background: @linear-gradient(90deg, Theme.emerald 0%, Theme.sky 100%);
                         }
                     }
+                }
+            }
 
-                    // Independent Blazing Typing Combo Flame Bar (coexists cleanly below any active notification drawer!)
-                    if root.combo-flame-tier > 0 && root.combo-bubble-text != "" && root.drop-hover-hint == "" : Rectangle {
-                        height: 28px;
-                        min-width: 0px;
-                        preferred-width: combo-label-row.preferred-width;
-                        clip: true;
-                        background: root.combo-flame-tier == 3
-                            ? #081726
-                            : (root.combo-flame-tier == 2 ? #1f0d08 : #1d1209);
+                // ================= COLLAPSED SIDE WIND-TUNNEL + B1 LIQUID-FILL IN-PLACE NOTICE =================
+                side-tube-col := Rectangle {
+                    property <bool> has-takeover: root.drawer-visible || root.drop-hover-hint != "" || root.chibi-bubble != "";
+                    visible: root.dock-edge != "top" && root.morph-progress < 0.16;
+                    x: 0px;
+                    y: 0px;
+                    width: 70px;
+                    height: self.preferred-height;
+                    background: transparent;
 
-                        Image {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            source: root.combo-flame-img;
-                            image-fit: fill;
+                    VerticalLayout {
+                        padding: 0px;
+                        spacing: 0px;
+
+                        // Top Section: Vertical Wind-Tunnel (edge-to-edge flush 70px, draggable vertically, click to expand)
+                        if root.has-chars && root.chibi-w > 0px : Rectangle {
+                            height: root.chibi-h;
+                            background: transparent;
+
+                            side-tunnel-drag := TouchArea {
+                                property <bool> dragged: false;
+                                enabled: root.dock-edge != "top" && root.morph-progress < 0.15;
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        self.dragged = false;
+                                    } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                        if (abs((self.mouse-y - self.pressed-y) / 1px) > 4 || abs((self.mouse-x - self.pressed-x) / 1px) > 4) {
+                                            self.dragged = true;
+                                            root.start-drag(
+                                                (shell.x + inner-surface.x + self.pressed-x) / 1px,
+                                                (shell.y + inner-surface.y + self.pressed-y) / 1px
+                                            );
+                                        }
+                                    }
+                                }
+                                clicked => {
+                                    if (!self.dragged) {
+                                        root.toggle-expand();
+                                    }
+                                    self.dragged = false;
+                                }
+                            }
+
+                            Image {
+                                x: (parent.width - root.chibi-w) / 2;
+                                y: 0px;
+                                width: root.chibi-w;
+                                height: root.chibi-h;
+                                source: root.chibi-img;
+                                image-fit: fill;
+                            }
                         }
 
-                        combo-label-row := HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            alignment: center;
-                            Text {
-                                text: root.combo-bubble-text;
-                                color: root.combo-flame-tier == 3
-                                    ? #e0f2fe
-                                    : (root.combo-flame-tier == 2 ? #fef08a : #ffedd5);
-                                font-size: 12px;
-                                font-weight: 700;
-                                max-width: 320px;
-                                overflow: elide;
-                                vertical-alignment: center;
+                        if root.has-chars && root.chibi-w > 0px : MatteDivider {
+                            width: 100%;
+                        }
+
+                        // Bottom Section A: Compact Vertical Resting Footer (hidden when B1 Liquid Tank takes over)
+                        if !side-tube-col.has-takeover : Rectangle {
+                            background: transparent;
+
+                            side-footer-drag := TouchArea {
+                                property <bool> dragged: false;
+                                enabled: root.dock-edge != "top" && root.morph-progress < 0.15;
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        self.dragged = false;
+                                    } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                        if (abs((self.mouse-y - self.pressed-y) / 1px) > 4 || abs((self.mouse-x - self.pressed-x) / 1px) > 4) {
+                                            self.dragged = true;
+                                            root.start-drag(
+                                                (shell.x + inner-surface.x + self.pressed-x) / 1px,
+                                                (shell.y + inner-surface.y + self.pressed-y + (root.has-chars ? root.chibi-h + 5px : 0px)) / 1px
+                                            );
+                                        }
+                                    }
+                                }
+                                clicked => {
+                                    if (!self.dragged) {
+                                        root.toggle-expand();
+                                    }
+                                    self.dragged = false;
+                                }
+                            }
+
+                            VerticalLayout {
+                                padding-top: 7px;
+                                padding-bottom: 6px;
+                                padding-left: 3px;
+                                padding-right: 3px;
+                                spacing: 3px;
+                                alignment: center;
+
+                                if root.audio-wave-on : HorizontalLayout {
+                                    spacing: 2.5px;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 2.5px;
+                                        height: 10px;
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            width: 2.5px;
+                                            height: max(2.5px, 10px * root.eq-bar-1);
+                                            border-radius: 1.5px;
+                                            background: root.rim-glow-on ? root.aura-c1 : Theme.text;
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 2.5px;
+                                        height: 10px;
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            width: 2.5px;
+                                            height: max(2.5px, 10px * root.eq-bar-2);
+                                            border-radius: 1.5px;
+                                            background: root.rim-glow-on ? root.aura-c2 : Theme.text;
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 2.5px;
+                                        height: 10px;
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            width: 2.5px;
+                                            height: max(2.5px, 10px * root.eq-bar-3);
+                                            border-radius: 1.5px;
+                                            background: root.rim-glow-on ? root.aura-c3 : Theme.text;
+                                        }
+                                    }
+                                }
+
+                                if root.side-clock-text != "" : Text {
+                                    text: root.side-clock-text;
+                                    color: Theme.text;
+                                    font-family: "Consolas";
+                                    font-size: root.side-clock-has-secs ? 10px : 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+
+                                if root.side-date-text != "" : Text {
+                                    text: root.side-date-text;
+                                    color: Theme.muted;
+                                    font-family: "Consolas";
+                                    font-size: 9.5px;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if root.cpu-text != "" : Text {
+                                    text: root.cpu-text;
+                                    color: Theme.muted;
+                                    font-family: "Consolas";
+                                    font-size: 9.5px;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if root.ram-text != "" : Text {
+                                    text: root.ram-text;
+                                    color: Theme.muted;
+                                    font-family: "Consolas";
+                                    font-size: 9.5px;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if root.net-text != "" : Text {
+                                    text: root.net-text;
+                                    color: Theme.muted;
+                                    font-family: "Consolas";
+                                    font-size: 9.5px;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                // Interactive status micro-badges (Queue, Pomodoro, JSON Captures, Stash Files — all independent!)
+                                if root.queue-count > 0 : Rectangle {
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: side-q-ta.has-hover ? Theme.hover : transparent;
+                                    side-q-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        changed has-hover => { root.q-hovered = self.has-hover; }
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                                root.queue-clear();
+                                            }
+                                        }
+                                        clicked => { root.queue-paste-next(); }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 3.5px;
+                                        Rectangle {
+                                            width: 5px;
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: Theme.sky;
+                                        }
+                                        Text {
+                                            text: "待粘 " + root.queue-count;
+                                            color: Theme.text;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if root.pomo-active : Rectangle {
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: side-pomo-ta.has-hover ? Theme.hover : transparent;
+                                    side-pomo-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.pill-open-pomo(); }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 3.5px;
+                                        Rectangle {
+                                            width: 5px;
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: root.pomo-is-break ? Theme.emerald : Theme.rose;
+                                        }
+                                        Text {
+                                            text: root.pomo-time-text;
+                                            color: Theme.text;
+                                            font-family: "Consolas";
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if root.captures-badge-count > 0 : Rectangle {
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: side-cap-ta.has-hover ? Theme.hover : transparent;
+                                    side-cap-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.pill-open-latest-capture(); }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 3.5px;
+                                        Rectangle {
+                                            width: 5px;
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: Theme.emerald;
+                                        }
+                                        Text {
+                                            text: "JSON " + root.captures-badge-count;
+                                            color: Theme.muted;
+                                            font-family: "Consolas";
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if root.files-badge-count > 0 : Rectangle {
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: side-file-ta.has-hover ? Theme.hover : transparent;
+                                    side-file-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.pill-open-stash(); }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 3.5px;
+                                        Rectangle {
+                                            width: 5px;
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: Theme.amber;
+                                        }
+                                        Text {
+                                            text: "文件 " + root.files-badge-count;
+                                            color: Theme.muted;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if root.show-fallback-brand : Text {
+                                    text: "Ledge";
+                                    color: Theme.text;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.dock-edge == "left" ? "›" : "‹";
+                                    color: Theme.dim;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            if root.pomo-active : Rectangle {
+                                x: 8px;
+                                y: parent.height - 3px;
+                                height: 2px;
+                                border-radius: 1px;
+                                width: max(0px, (parent.width - 16px) * max(0.0, min(1.0, root.pomo-progress)));
+                                background: root.pomo-is-break ? Theme.emerald : Theme.sky;
+                            }
+                        }
+
+                        // Bottom Section B: B1 Liquid-Fill In-Place Glass Tank (Pure Vertical Action Block!)
+                        if side-tube-col.has-takeover : VerticalLayout {
+                            padding: 0px;
+                            spacing: 0px;
+
+                            // Case 1: Active Notification -> Liquid Level Countdown Tank
+                            if root.drawer-visible : VerticalLayout {
+                                padding: 0px;
+                                spacing: 0px;
+
+                                b1-tank := Rectangle {
+                                    property <bool> is-emerald: root.drawer-kind == "http-json"
+                                        || root.drawer-kind == "clip-json"
+                                        || root.drawer-kind == "smart-escaped-json"
+                                        || root.drawer-kind == "smart-ts"
+                                        || root.drawer-kind == "pomo";
+                                    property <color> liq-top: is-emerald
+                                        ? (Theme.is-dark ? #10b98146 : #10b98132)
+                                        : (Theme.is-dark ? #38bdf846 : #0284c72e);
+                                    property <color> liq-bot: is-emerald
+                                        ? (Theme.is-dark ? #10b98114 : #10b9810c)
+                                        : (Theme.is-dark ? #38bdf814 : #0284c70a);
+                                    property <color> liq-line: is-emerald
+                                        ? (Theme.is-dark ? #34d39999 : #05966988)
+                                        : (Theme.is-dark ? #38bdf899 : #0284c780);
+                                    property <color> liq-fg: is-emerald
+                                        ? (Theme.is-dark ? #34d399 : #059669)
+                                        : (Theme.is-dark ? #38bdf8 : #0284c7);
+                                    property <float> liq-level: (root.drawer-has-timer ? max(0.0, min(1.0, root.drawer-progress)) : 1.0)
+                                        * max(0.0, min(1.0, root.side-notice-morph));
+                                    property <bool> hovered: b1-main-ta.has-hover || b1-x-ta.has-hover;
+
+                                    height: root.drawer-secondary-label != "" ? 64px : 68px;
+                                    background: hovered ? (Theme.is-dark ? #ffffff0b : #00000008) : transparent;
+                                    clip: true;
+
+                                    // Translucent vertical liquid level draining gracefully downward
+                                    Rectangle {
+                                        x: 0px;
+                                        y: parent.height - self.height;
+                                        width: parent.width;
+                                        height: parent.height * b1-tank.liq-level;
+                                        background: @linear-gradient(180deg, b1-tank.liq-top 0%, b1-tank.liq-bot 100%);
+
+                                        // Luminous meniscus highlight right along the liquid surface
+                                        if b1-tank.liq-level > 0.03 : Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width;
+                                            height: 1px;
+                                            background: b1-tank.liq-line;
+                                        }
+                                    }
+
+                                    // Whole-block interactive trigger: Left-click executes, Right-click dismisses!
+                                    b1-main-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        changed has-hover => {
+                                            root.drawer-hover-changed(self.has-hover || b1-x-ta.has-hover);
+                                        }
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                                root.drawer-dismiss();
+                                            }
+                                        }
+                                        clicked => {
+                                            root.drawer-action();
+                                        }
+                                    }
+
+                                    // Centered pure-vertical 2~3 tier typography (zero content preview clutter!)
+                                    VerticalLayout {
+                                        padding-top: 8px;
+                                        padding-bottom: 7px;
+                                        padding-left: 4px;
+                                        padding-right: 4px;
+                                        spacing: 3px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: root.side-drawer-icon != "" ? root.side-drawer-icon : "●";
+                                            color: b1-tank.liq-fg;
+                                            font-family: "Consolas";
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: root.side-drawer-title != "" ? root.side-drawer-title : "新提醒";
+                                            color: Theme.text;
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        if root.side-drawer-sub != "" : Text {
+                                            text: root.side-drawer-sub;
+                                            color: b1-tank.liq-fg;
+                                            font-size: 9.5px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    // Ultra-minimal top-right × (invisible at rest, appears cleanly on hover!)
+                                    Rectangle {
+                                        x: parent.width - 17px;
+                                        y: 3px;
+                                        width: 14px;
+                                        height: 14px;
+                                        border-radius: 4px;
+                                        opacity: b1-tank.hovered ? 1.0 : 0.0;
+                                        background: b1-x-ta.has-hover ? Theme.hover : transparent;
+                                        b1-x-ta := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                root.drawer-hover-changed(b1-main-ta.has-hover || self.has-hover);
+                                            }
+                                            clicked => { root.drawer-dismiss(); }
+                                        }
+                                        Text {
+                                            text: "×";
+                                            color: b1-x-ta.has-hover ? Theme.text : Theme.muted;
+                                            font-size: 10.5px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                // Optional slim secondary strip (e.g. 10分后 / 复制) ONLY when a second action exists
+                                if root.drawer-secondary-label != "" : Rectangle {
+                                    height: 22px;
+                                    background: b1-sec-ta.has-hover ? Theme.hover : Theme.sub;
+                                    MatteDivider { y: 0px; width: 100%; }
+                                    b1-sec-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        changed has-hover => {
+                                            root.drawer-hover-changed(self.has-hover);
+                                        }
+                                        clicked => { root.drawer-secondary-action(); }
+                                    }
+                                    Text {
+                                        text: root.drawer-secondary-label;
+                                        color: b1-sec-ta.has-hover ? Theme.text : Theme.muted;
+                                        font-size: 9.5px;
+                                        font-weight: 500;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            // Case 2: File Drag Hover Hint -> Full Emerald Liquid Glow
+                            if !root.drawer-visible && root.drop-hover-hint != "" : Rectangle {
+                                height: 60px;
+                                background: @linear-gradient(180deg, (Theme.is-dark ? #10b98144 : #10b9812c) 0%, (Theme.is-dark ? #10b98114 : #10b9810a) 100%);
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: 1px;
+                                    background: Theme.is-dark ? #34d39990 : #05966980;
+                                }
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 2px;
+                                    alignment: center;
+                                    Text {
+                                        text: "↓";
+                                        color: Theme.is-dark ? #34d399 : #059669;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: "松手导入";
+                                        color: Theme.text;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Case 3: Side-Adapted Short Feedback & Warm Care Bubble (B1 multi-tone tank, Top copy untouched!)
+                            if !root.drawer-visible && root.drop-hover-hint == "" && root.chibi-bubble != "" : b1-bub := Rectangle {
+                                property <color> b-top: root.side-bubble-tone == "emerald"
+                                    ? (Theme.is-dark ? #10b98142 : #10b9812e)
+                                    : (root.side-bubble-tone == "rose"
+                                        ? (Theme.is-dark ? #fb718540 : #e11d4826)
+                                        : (root.side-bubble-tone == "amber"
+                                            ? (Theme.is-dark ? #f59e0b40 : #d9770628)
+                                            : (Theme.is-dark ? #38bdf842 : #0284c72c)));
+                                property <color> b-bot: root.side-bubble-tone == "emerald"
+                                    ? (Theme.is-dark ? #10b98112 : #10b9810a)
+                                    : (root.side-bubble-tone == "rose"
+                                        ? (Theme.is-dark ? #fb718510 : #e11d4808)
+                                        : (root.side-bubble-tone == "amber"
+                                            ? (Theme.is-dark ? #f59e0b10 : #d9770608)
+                                            : (Theme.is-dark ? #38bdf812 : #0284c70a)));
+                                property <color> b-line: root.side-bubble-tone == "emerald"
+                                    ? (Theme.is-dark ? #34d39990 : #05966980)
+                                    : (root.side-bubble-tone == "rose"
+                                        ? (Theme.is-dark ? #fb718590 : #e11d4870)
+                                        : (root.side-bubble-tone == "amber"
+                                            ? (Theme.is-dark ? #fbbf2490 : #d9770678)
+                                            : (Theme.is-dark ? #38bdf890 : #0284c778)));
+                                property <color> b-fg: root.side-bubble-tone == "emerald"
+                                    ? (Theme.is-dark ? #34d399 : #059669)
+                                    : (root.side-bubble-tone == "rose"
+                                        ? (Theme.is-dark ? #fb7185 : #e11d48)
+                                        : (root.side-bubble-tone == "amber"
+                                            ? (Theme.is-dark ? #fbbf24 : #d97706)
+                                            : (Theme.is-dark ? #38bdf8 : #0284c7)));
+
+                                height: 64px;
+                                background: @linear-gradient(180deg, b-top 0%, b-bot 100%);
+
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: 1px;
+                                    background: b1-bub.b-line;
+                                }
+
+                                VerticalLayout {
+                                    padding-top: 7px;
+                                    padding-bottom: 6px;
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    spacing: 2.5px;
+                                    alignment: center;
+
+                                    if root.side-bubble-icon != "" : Text {
+                                        text: root.side-bubble-icon;
+                                        color: b1-bub.b-fg;
+                                        font-family: "Consolas";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: root.side-bubble-title != "" ? root.side-bubble-title : root.chibi-bubble;
+                                        color: Theme.text;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    if root.side-bubble-sub != "" : Text {
+                                        text: root.side-bubble-sub;
+                                        color: b1-bub.b-fg;
+                                        font-size: 9.5px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
 
                 // ================= EXPANDED 3-TAB WORKBENCH (Zero-FBO GPU-clipped Morph!) =================
                 Rectangle {
                     visible: root.morph-progress >= 0.16;
-                    x: (parent.width - 960px) / 2;
-                    y: -14px * (1.0 - root.morph-progress);
+                    x: root.dock-edge == "top"
+                        ? (parent.width - 960px) / 2
+                        : (root.dock-edge == "left" ? (parent.width - 960px) : 0px);
+                    y: root.dock-edge == "top"
+                        ? (-14px * (1.0 - root.morph-progress))
+                        : (parent.height - 572px) / 2;
                     width: 960px;
                     height: 572px;
                     background: transparent;
@@ -743,7 +1379,7 @@ export component IslandWindow inherits Window {
                         padding: 0px;
                         spacing: 0px;
 
-                        // Header bar (horizontally draggable on empty space, clean arrow cursor!)
+                        // Header bar (horizontally draggable in Top mode, vertically draggable in Side mode!)
                         Rectangle {
                             height: 52px;
                             background: Theme.sub;
@@ -756,9 +1392,13 @@ export component IslandWindow inherits Window {
                                     if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                                         self.dragged = false;
                                     } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
-                                        if (abs((self.mouse-x - self.pressed-x) / 1px) > 4) {
+                                        if ((root.dock-edge == "top" && abs((self.mouse-x - self.pressed-x) / 1px) > 4)
+                                            || (root.dock-edge != "top" && abs((self.mouse-y - self.pressed-y) / 1px) > 4)) {
                                             self.dragged = true;
-                                            root.start-drag((shell.x + 2px + self.pressed-x) / 1px);
+                                            root.start-drag(
+                                                (shell.x + inner-surface.x + self.pressed-x) / 1px,
+                                                (shell.y + inner-surface.y + self.pressed-y) / 1px
+                                            );
                                         }
                                     }
                                 }
@@ -855,19 +1495,21 @@ export component IslandWindow inherits Window {
                                     }
                                 }
 
-                                ActionBtn {
+                                GhostBtn {
                                     active: root.panel-pinned;
                                     label: root.panel-pinned ? "已固定" : "固定";
                                     y: (parent.height - self.height) / 2;
                                     clicked => { root.toggle-panel-pin(); }
                                 }
                                 IconActionBtn {
+                                    ghost: true;
                                     icon: "gear";
                                     label: "设置";
                                     y: (parent.height - self.height) / 2;
                                     clicked => { root.open-settings(); }
                                 }
                                 IconActionBtn {
+                                    ghost: true;
                                     icon: "up";
                                     label: "收起";
                                     y: (parent.height - self.height) / 2;
@@ -882,8 +1524,8 @@ export component IslandWindow inherits Window {
                         }
                     }
 
-                    // Seamless Expanded Top Notification Banner (preserved across expand/collapse)
-                    if root.drawer-visible : Rectangle {
+                    // Seamless Expanded Top Notification Banner (only for actionable/non-clip notices so Clipboard stays clean!)
+                    if root.drawer-visible && (root.drawer-kind != "clip" || root.drawer-action-label != "") : Rectangle {
                         background: Theme.sub;
 
                         expanded-drawer-hover := TouchArea {
@@ -911,7 +1553,7 @@ export component IslandWindow inherits Window {
                                         height: 7px;
                                         border-radius: 4px;
                                         y: (parent.height - self.height) / 2;
-                                        background: (root.drawer-kind == "http-json" || root.drawer-kind == "clip-json" || root.drawer-kind == "smart-ts" || root.drawer-kind == "pomo")
+                                        background: (root.drawer-kind == "http-json" || root.drawer-kind == "clip-json" || root.drawer-kind == "smart-escaped-json" || root.drawer-kind == "smart-ts" || root.drawer-kind == "pomo")
                                             ? Theme.emerald : Theme.sky;
                                     }
                                     Text {
@@ -926,22 +1568,22 @@ export component IslandWindow inherits Window {
                                     }
 
                                     HorizontalLayout {
-                                        spacing: 6px;
+                                        spacing: 4px;
                                         alignment: end;
-                                        if root.drawer-action-label != "" : ActionBtn {
+                                        if root.drawer-action-label != "" : SoftPill {
                                             compact: true;
-                                            active: true;
+                                            accent: true;
                                             label: root.drawer-action-label;
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.drawer-action(); }
                                         }
-                                        if root.drawer-secondary-label != "" : ActionBtn {
+                                        if root.drawer-secondary-label != "" : GhostBtn {
                                             compact: true;
                                             label: root.drawer-secondary-label;
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.drawer-secondary-action(); }
                                         }
-                                        ActionBtn {
+                                        GhostBtn {
                                             compact: true;
                                             label: "×";
                                             y: (parent.height - self.height) / 2;
@@ -986,24 +1628,65 @@ export component IslandWindow inherits Window {
                         vertical-stretch: 1;
                         spacing: 0px;
 
-                        // Clean full-width search bar
+                        // Clean full-width search bar (+ quiet prefix hint / command palette badge)
                         Rectangle {
                             height: 44px;
                             HorizontalLayout {
                                 padding-left: 16px;
                                 padding-right: 16px;
+                                spacing: 10px;
 
                                 LineEdit {
                                     horizontal-stretch: 1;
                                     height: 30px;
                                     y: (parent.height - self.height) / 2;
                                     text <=> root.clip-query;
-                                    placeholder-text: "搜索剪贴板...";
+                                    placeholder-text: "搜索剪贴板或拼音…";
                                     edited(val) => {
                                         root.user-input-activity();
                                         root.clip-search-changed(val);
                                     }
                                     accepted => { root.clip-paste-selected(false); }
+                                }
+
+                                if !root.palette-active && root.clip-query == "" : Text {
+                                    text: "> 指令  = 计算  t 时间  / 抓包";
+                                    color: Theme.dim;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+
+                                if root.palette-active : Rectangle {
+                                    height: 24px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 6px;
+                                    background: Theme.is-dark ? #0ea5e922 : #0ea5e914;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 4px;
+                                        spacing: 5px;
+                                        Rectangle {
+                                            width: 5.5px;
+                                            height: 5.5px;
+                                            border-radius: 3px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: Theme.sky;
+                                        }
+                                        Text {
+                                            text: root.palette-mode-label;
+                                            color: Theme.is-dark ? #7dd3fc : #0369a1;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        GhostBtn {
+                                            compact: true;
+                                            label: "×";
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.palette-clear(); }
+                                        }
+                                    }
                                 }
                             }
                             MatteDivider { y: parent.height - 1px; width: 100%; }
@@ -1011,7 +1694,7 @@ export component IslandWindow inherits Window {
 
                         // FIFO Paste Queue Strip (shown only when items are waiting in queue)
                         if root.queue-count > 0 : Rectangle {
-                            height: 36px;
+                            height: 34px;
                             background: Theme.sub;
                             HorizontalLayout {
                                 padding-left: 16px;
@@ -1019,14 +1702,14 @@ export component IslandWindow inherits Window {
                                 spacing: 10px;
 
                                 Rectangle {
-                                    width: 7px;
-                                    height: 7px;
-                                    border-radius: 4px;
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
                                     y: (parent.height - self.height) / 2;
                                     background: Theme.sky;
                                 }
                                 Text {
-                                    text: "待粘贴队列 " + root.queue-count + " 项 · 按 " + root.queue-hotkey-display + " 逐条粘出 · " + root.queue-summary;
+                                    text: "待粘贴 " + root.queue-count + " 项 · " + root.queue-hotkey-display + " 粘出 · " + root.queue-summary;
                                     color: Theme.text;
                                     font-size: 11.5px;
                                     min-width: 0px;
@@ -1035,15 +1718,15 @@ export component IslandWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 HorizontalLayout {
-                                    spacing: 6px;
-                                    ActionBtn {
+                                    spacing: 4px;
+                                    SoftPill {
                                         compact: true;
-                                        active: true;
+                                        accent: true;
                                         label: "粘下一条";
                                         y: (parent.height - self.height) / 2;
                                         clicked => { root.queue-paste-next(); }
                                     }
-                                    ActionBtn {
+                                    GhostBtn {
                                         compact: true;
                                         label: "清空";
                                         y: (parent.height - self.height) / 2;
@@ -1059,9 +1742,9 @@ export component IslandWindow inherits Window {
                             vertical-stretch: 1;
                             spacing: 0px;
 
-                            // Left compact single-line list (360px)
+                            // Left serene borderless list (348px)
                             Rectangle {
-                                width: 360px;
+                                width: 348px;
                                 VerticalLayout {
                                     padding: 0px;
                                     spacing: 0px;
@@ -1076,122 +1759,141 @@ export component IslandWindow inherits Window {
                                             }
                                         }
                                         for item[idx] in root.clips : Rectangle {
-                                            height: 40px;
-                                            background: item.id == root.selected-clip-id
-                                                ? Theme.active
-                                                : (row-ta.has-hover ? Theme.hover : transparent);
+                                            height: 38px;
+                                            background: transparent;
 
-                                            row-ta := TouchArea {
-                                                property <bool> dragged: false;
-                                                width: 100%;
-                                                height: 100%;
-                                                mouse-cursor: pointer;
-                                                changed has-hover => {
-                                                    if (self.has-hover) {
-                                                        root.clip-hover-select(item.id);
-                                                    }
-                                                }
-                                                pointer-event(ev) => {
-                                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                                        self.dragged = false;
-                                                    } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
-                                                        if (abs((self.mouse-x - self.pressed-x) / 1px) > 10 || abs((self.mouse-y - self.pressed-y) / 1px) > 10) {
-                                                            self.dragged = true;
-                                                            root.clip-start-drag-pin(item.id);
-                                                        }
-                                                    }
-                                                }
-                                                clicked => {
-                                                    if (!self.dragged) {
-                                                        if (root.single-click-paste) {
-                                                            root.clip-paste(item.id, false);
-                                                        } else {
-                                                            root.clip-select(item.id);
-                                                        }
-                                                    }
-                                                    self.dragged = false;
-                                                }
-                                                double-clicked => {
-                                                    if (!self.dragged) {
-                                                        root.clip-paste(item.id, false);
-                                                    }
-                                                }
-                                            }
+                                            // Rounded inset highlight (no harsh divider lines or boxed numbers!)
+                                            Rectangle {
+                                                x: 8px;
+                                                y: 2px;
+                                                width: max(0px, parent.width - 16px);
+                                                height: parent.height - 4px;
+                                                border-radius: 7px;
+                                                background: item.id == root.selected-clip-id
+                                                    ? Theme.active
+                                                    : (row-ta.has-hover ? Theme.hover : transparent);
 
-                                            HorizontalLayout {
-                                                padding-left: 12px;
-                                                padding-right: 12px;
-                                                spacing: 8px;
-
-                                                if idx < 9 : Rectangle {
-                                                    width: 16px;
+                                                if item.id == root.selected-clip-id : Rectangle {
+                                                    x: 0px;
+                                                    y: (parent.height - 16px) / 2;
+                                                    width: 2.5px;
                                                     height: 16px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    border-radius: 4px;
-                                                    background: Theme.sub;
-                                                    border-width: 1px;
-                                                    border-color: item.id == root.selected-clip-id ? Theme.border : Theme.line;
+                                                    border-radius: 2px;
+                                                    background: Theme.sky;
+                                                }
+
+                                                row-ta := TouchArea {
+                                                    property <bool> dragged: false;
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    mouse-cursor: pointer;
+                                                    changed has-hover => {
+                                                        if (self.has-hover) {
+                                                            root.clip-hover-select(item.id);
+                                                        }
+                                                    }
+                                                    pointer-event(ev) => {
+                                                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                                            self.dragged = false;
+                                                        } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                                            if (abs((self.mouse-x - self.pressed-x) / 1px) > 10 || abs((self.mouse-y - self.pressed-y) / 1px) > 10) {
+                                                                self.dragged = true;
+                                                                root.clip-start-drag-pin(item.id);
+                                                            }
+                                                        }
+                                                    }
+                                                    clicked => {
+                                                        if (!self.dragged) {
+                                                            if (root.single-click-paste || root.palette-active) {
+                                                                root.clip-paste(item.id, false);
+                                                            } else {
+                                                                root.clip-select(item.id);
+                                                            }
+                                                        }
+                                                        self.dragged = false;
+                                                    }
+                                                    double-clicked => {
+                                                        if (!self.dragged) {
+                                                            root.clip-paste(item.id, false);
+                                                        }
+                                                    }
+                                                }
+
+                                                HorizontalLayout {
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    spacing: 7px;
+
                                                     Text {
-                                                        text: idx + 1;
-                                                        color: item.id == root.selected-clip-id ? Theme.text : Theme.dim;
+                                                        width: 13px;
+                                                        text: idx < 9 ? (idx + 1) : "";
+                                                        color: item.id == root.selected-clip-id ? Theme.muted : Theme.dim;
                                                         font-family: "Consolas";
-                                                        font-size: 10px;
-                                                        font-weight: 600;
+                                                        font-size: 10.5px;
+                                                        font-weight: 500;
                                                         horizontal-alignment: center;
                                                         vertical-alignment: center;
                                                     }
-                                                }
 
-                                                Text {
-                                                    text: (item.pinned ? "★ " : "") + item.title;
-                                                    color: Theme.text;
-                                                    font-size: 12.5px;
-                                                    font-weight: item.id == root.selected-clip-id ? 600 : 400;
-                                                    overflow: elide;
-                                                    min-width: 0px;
-                                                    horizontal-stretch: 1;
-                                                    vertical-alignment: center;
-                                                }
+                                                    if item.pinned : Text {
+                                                        text: "★";
+                                                        color: Theme.amber;
+                                                        font-size: 10.5px;
+                                                        vertical-alignment: center;
+                                                    }
 
-                                                Text {
-                                                    text: item.age;
-                                                    color: Theme.dim;
-                                                    font-size: 10.5px;
-                                                    vertical-alignment: center;
+                                                    Text {
+                                                        text: item.title;
+                                                        color: item.id == root.selected-clip-id ? Theme.text : Theme.muted;
+                                                        font-size: 12.5px;
+                                                        font-weight: item.id == root.selected-clip-id ? 600 : 400;
+                                                        overflow: elide;
+                                                        min-width: 0px;
+                                                        horizontal-stretch: 1;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    Text {
+                                                        text: item.age;
+                                                        color: Theme.dim;
+                                                        font-size: 10.5px;
+                                                        vertical-alignment: center;
+                                                    }
                                                 }
                                             }
-
-                                            MatteDivider { y: parent.height - 1px; width: 100%; }
                                         }
                                     }
 
-                                    // Clean list footer
+                                    // Quiet minimal list footer
                                     Rectangle {
-                                        height: 38px;
-                                        background: Theme.sub;
+                                        height: 34px;
+                                        background: transparent;
                                         MatteDivider { y: 0px; width: 100%; }
                                         HorizontalLayout {
-                                            padding-left: 12px;
+                                            padding-left: 14px;
                                             padding-right: 10px;
                                             alignment: space-between;
 
                                             Text {
-                                                text: root.clip-query != ""
-                                                    ? ("匹配 " + root.clips.length + " 条")
-                                                    : (root.clip-unpinned-count + " / " + root.clip-max-history + " 条"
-                                                        + (root.clip-pinned-count > 0 ? (" · 置顶 " + root.clip-pinned-count) : "")
-                                                        + (root.desktop-sticky-count > 0 ? (" · " + root.desktop-sticky-count + " 贴片") : ""));
+                                                text: root.palette-active
+                                                    ? (root.palette-mode-label + " · " + root.clips.length + " 项")
+                                                    : (root.clip-query != ""
+                                                        ? ("匹配 " + root.clips.length + " 条")
+                                                        : (root.clip-unpinned-count + " 条"
+                                                            + (root.clip-pinned-count > 0 ? (" · 置顶 " + root.clip-pinned-count) : "")
+                                                            + (root.desktop-sticky-count > 0 ? (" · " + root.desktop-sticky-count + " 贴片") : "")));
                                                 color: Theme.dim;
                                                 font-size: 11px;
                                                 overflow: elide;
                                                 vertical-alignment: center;
                                             }
 
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                if root.confirm-clear-clips : ActionBtn {
+                                            if !root.palette-active : HorizontalLayout {
+                                                spacing: 4px;
+                                                if root.confirm-clear-clips : GhostBtn {
                                                     compact: true;
                                                     danger: true;
+                                                    subtle: false;
                                                     label: "确认清理";
                                                     y: (parent.height - self.height) / 2;
                                                     clicked => {
@@ -1199,13 +1901,13 @@ export component IslandWindow inherits Window {
                                                         root.clip-clear-unpinned();
                                                     }
                                                 }
-                                                if root.confirm-clear-clips : ActionBtn {
+                                                if root.confirm-clear-clips : GhostBtn {
                                                     compact: true;
                                                     label: "取消";
                                                     y: (parent.height - self.height) / 2;
                                                     clicked => { root.confirm-clear-clips = false; }
                                                 }
-                                                if !root.confirm-clear-clips : ActionBtn {
+                                                if !root.confirm-clear-clips : GhostBtn {
                                                     compact: true;
                                                     label: "清理未置顶";
                                                     y: (parent.height - self.height) / 2;
@@ -1219,12 +1921,12 @@ export component IslandWindow inherits Window {
 
                             Rectangle { width: 1px; background: Theme.line; }
 
-                            // Right preview pane
+                            // Right preview pane (clean hierarchy, 1 primary CTA + borderless secondary actions)
                             Rectangle {
                                 horizontal-stretch: 1;
                                 VerticalLayout {
                                     padding: 16px;
-                                    spacing: 10px;
+                                    spacing: 12px;
 
                                     if root.selected-clip-id == "" : Rectangle {
                                         vertical-stretch: 1;
@@ -1253,18 +1955,16 @@ export component IslandWindow inherits Window {
                                             Text {
                                                 text: root.selected-clip-meta;
                                                 color: Theme.dim;
-                                                font-size: 11.5px;
+                                                font-size: 11px;
                                             }
                                         }
-
-                                        MatteDivider {}
 
                                         if root.selected-clip-is-image : Rectangle {
                                             vertical-stretch: 1;
                                             border-radius: 10px;
                                             border-width: 1px;
                                             border-color: Theme.line;
-                                            background: Theme.panel;
+                                            background: Theme.sub;
                                             Image {
                                                 width: parent.width - 16px;
                                                 height: parent.height - 16px;
@@ -1282,36 +1982,59 @@ export component IslandWindow inherits Window {
                                             font-size: 12px;
                                         }
 
-                                        HorizontalLayout {
+                                        if root.palette-active : HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: space-between;
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                ActionBtn {
+                                                    active: true;
+                                                    label: root.palette-primary-label;
+                                                    clicked => { root.clip-paste(root.selected-clip-id, false); }
+                                                }
+                                                if root.palette-has-copy : GhostBtn {
+                                                    label: "仅复制";
+                                                    clicked => { root.clip-paste(root.selected-clip-id, true); }
+                                                }
+                                            }
+                                            GhostBtn {
+                                                label: "退出前缀";
+                                                clicked => { root.palette-clear(); }
+                                            }
+                                        }
+
+                                        if !root.palette-active : HorizontalLayout {
                                             spacing: 6px;
                                             alignment: space-between;
 
                                             HorizontalLayout {
-                                                spacing: 6px;
+                                                spacing: 4px;
                                                 ActionBtn {
                                                     active: true;
                                                     label: "粘贴";
                                                     clicked => { root.clip-paste(root.selected-clip-id, false); }
                                                 }
-                                                ActionBtn {
+                                                GhostBtn {
                                                     label: "复制";
                                                     clicked => { root.clip-paste(root.selected-clip-id, true); }
                                                 }
-                                                ActionBtn {
+                                                GhostBtn {
                                                     label: root.selected-clip-pinned ? "取消置顶" : "置顶";
                                                     clicked => { root.clip-toggle-pin(root.selected-clip-id); }
                                                 }
-                                                ActionBtn {
+                                                GhostBtn {
                                                     label: "+ 入队";
                                                     clicked => { root.queue-enqueue-clip(root.selected-clip-id); }
                                                 }
-                                                if root.selected-clip-is-json : ActionBtn {
-                                                    label: "JSON 检索";
+                                                if root.selected-clip-is-json : SoftPill {
+                                                    compact: false;
+                                                    accent: true;
+                                                    label: root.selected-clip-json-label;
                                                     clicked => { root.clip-open-json(root.selected-clip-id); }
                                                 }
                                             }
 
-                                            ActionBtn {
+                                            GhostBtn {
                                                 danger: true;
                                                 label: "删除";
                                                 clicked => { root.clip-delete(root.selected-clip-id); }
@@ -1522,10 +2245,10 @@ export component IslandWindow inherits Window {
                                         font-weight: 600;
                                     }
 
-                                    // Tool 0: JSON 极速检索与格式化
+                                    // Tool 0: JSON 极速检索
                                     Rectangle {
-                                        height: 108px;
-                                        border-radius: 12px;
+                                        height: 66px;
+                                        border-radius: 11px;
                                         border-width: 1px;
                                         border-color: card0-ta.has-hover ? Theme.sky : Theme.border;
                                         background: card0-ta.has-hover ? Theme.hover : Theme.panel;
@@ -1537,39 +2260,50 @@ export component IslandWindow inherits Window {
                                             clicked => { root.active-tool = 0; }
                                         }
 
-                                        VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 6px;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 10px;
                                             alignment: space-between;
 
                                             HorizontalLayout {
-                                                alignment: space-between;
-                                                spacing: 8px;
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-                                                    Rectangle {
-                                                        width: 28px;
-                                                        height: 28px;
-                                                        border-radius: 7px;
-                                                        background: Theme.sub;
-                                                        border-width: 1px;
-                                                        border-color: Theme.line;
-                                                        BracesIcon {
-                                                            width: 16px;
-                                                            height: 16px;
-                                                            icon-color: Theme.sky;
-                                                            x: (parent.width - self.width) / 2;
-                                                            y: (parent.height - self.height) / 2;
-                                                        }
+                                                spacing: 10px;
+                                                Rectangle {
+                                                    width: 30px;
+                                                    height: 30px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 8px;
+                                                    background: Theme.sub;
+                                                    border-width: 1px;
+                                                    border-color: Theme.line;
+                                                    BracesIcon {
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        icon-color: Theme.sky;
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
                                                     }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    spacing: 2px;
                                                     Text {
                                                         text: "JSON 极速检索";
                                                         color: Theme.text;
-                                                        font-size: 13.5px;
+                                                        font-size: 13px;
                                                         font-weight: 600;
-                                                        vertical-alignment: center;
+                                                    }
+                                                    Text {
+                                                        text: "127.0.0.1:27182";
+                                                        color: Theme.dim;
+                                                        font-size: 10.5px;
+                                                        font-family: "Consolas";
                                                     }
                                                 }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
                                                 if root.captures-total-count > 0 : Rectangle {
                                                     height: 20px;
                                                     y: (parent.height - self.height) / 2;
@@ -1589,24 +2323,6 @@ export component IslandWindow inherits Window {
                                                         }
                                                     }
                                                 }
-                                            }
-
-                                            Text {
-                                                text: "超大接口响应毫秒解析、拖拽打开与键/值/路径检索";
-                                                color: Theme.muted;
-                                                font-size: 11px;
-                                                wrap: word-wrap;
-                                            }
-
-                                            HorizontalLayout {
-                                                alignment: space-between;
-                                                Text {
-                                                    text: "代理 127.0.0.1:27182";
-                                                    color: Theme.dim;
-                                                    font-size: 10.5px;
-                                                    font-family: "Consolas";
-                                                    vertical-alignment: center;
-                                                }
                                                 ChevronRightIcon {
                                                     icon-color: card0-ta.has-hover ? Theme.text : Theme.dim;
                                                     y: (parent.height - self.height) / 2;
@@ -1617,8 +2333,8 @@ export component IslandWindow inherits Window {
 
                                     // Tool 1: 时间戳转换
                                     Rectangle {
-                                        height: 108px;
-                                        border-radius: 12px;
+                                        height: 66px;
+                                        border-radius: 11px;
                                         border-width: 1px;
                                         border-color: card1-ta.has-hover ? Theme.emerald : Theme.border;
                                         background: card1-ta.has-hover ? Theme.hover : Theme.panel;
@@ -1635,17 +2351,19 @@ export component IslandWindow inherits Window {
                                             }
                                         }
 
-                                        VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 6px;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 10px;
                                             alignment: space-between;
 
                                             HorizontalLayout {
-                                                spacing: 8px;
+                                                spacing: 10px;
                                                 Rectangle {
-                                                    width: 28px;
-                                                    height: 28px;
-                                                    border-radius: 7px;
+                                                    width: 30px;
+                                                    height: 30px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 8px;
                                                     background: Theme.sub;
                                                     border-width: 1px;
                                                     border-color: Theme.line;
@@ -1657,43 +2375,35 @@ export component IslandWindow inherits Window {
                                                         y: (parent.height - self.height) / 2;
                                                     }
                                                 }
-                                                Text {
-                                                    text: "时间戳转换";
-                                                    color: Theme.text;
-                                                    font-size: 13.5px;
-                                                    font-weight: 600;
-                                                    vertical-alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: "时间戳转换";
+                                                        color: Theme.text;
+                                                        font-size: 13px;
+                                                        font-weight: 600;
+                                                    }
+                                                    if root.ts-now-sec != "" : Text {
+                                                        text: root.ts-now-sec + " s";
+                                                        color: Theme.dim;
+                                                        font-size: 10.5px;
+                                                        font-family: "Consolas";
+                                                    }
                                                 }
                                             }
 
-                                            Text {
-                                                text: "秒 / 毫秒、本地时间与 ISO 8601 双向转换";
-                                                color: Theme.muted;
-                                                font-size: 11px;
-                                                wrap: word-wrap;
-                                            }
-
-                                            HorizontalLayout {
-                                                alignment: space-between;
-                                                Text {
-                                                    text: root.ts-now-sec != "" ? ("当前 " + root.ts-now-sec + " s") : "实时 Unix 时间戳";
-                                                    color: Theme.dim;
-                                                    font-size: 10.5px;
-                                                    font-family: "Consolas";
-                                                    vertical-alignment: center;
-                                                }
-                                                ChevronRightIcon {
-                                                    icon-color: card1-ta.has-hover ? Theme.text : Theme.dim;
-                                                    y: (parent.height - self.height) / 2;
-                                                }
+                                            ChevronRightIcon {
+                                                icon-color: card1-ta.has-hover ? Theme.text : Theme.dim;
+                                                y: (parent.height - self.height) / 2;
                                             }
                                         }
                                     }
 
                                     // Tool 2: 快捷指令与片段
                                     Rectangle {
-                                        height: 108px;
-                                        border-radius: 12px;
+                                        height: 58px;
+                                        border-radius: 11px;
                                         border-width: 1px;
                                         border-color: card2-ta.has-hover ? Theme.amber : Theme.border;
                                         background: card2-ta.has-hover ? Theme.hover : Theme.panel;
@@ -1705,39 +2415,41 @@ export component IslandWindow inherits Window {
                                             clicked => { root.active-tool = 2; }
                                         }
 
-                                        VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 6px;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 10px;
                                             alignment: space-between;
 
                                             HorizontalLayout {
-                                                alignment: space-between;
-                                                spacing: 8px;
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-                                                    Rectangle {
-                                                        width: 28px;
-                                                        height: 28px;
-                                                        border-radius: 7px;
-                                                        background: Theme.sub;
-                                                        border-width: 1px;
-                                                        border-color: Theme.line;
-                                                        TerminalIcon {
-                                                            width: 16px;
-                                                            height: 16px;
-                                                            icon-color: Theme.amber;
-                                                            x: (parent.width - self.width) / 2;
-                                                            y: (parent.height - self.height) / 2;
-                                                        }
-                                                    }
-                                                    Text {
-                                                        text: "快捷指令与片段";
-                                                        color: Theme.text;
-                                                        font-size: 13.5px;
-                                                        font-weight: 600;
-                                                        vertical-alignment: center;
+                                                spacing: 10px;
+                                                Rectangle {
+                                                    width: 30px;
+                                                    height: 30px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 8px;
+                                                    background: Theme.sub;
+                                                    border-width: 1px;
+                                                    border-color: Theme.line;
+                                                    TerminalIcon {
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        icon-color: Theme.amber;
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
                                                     }
                                                 }
+                                                Text {
+                                                    text: "快捷指令与片段";
+                                                    color: Theme.text;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
                                                 if root.quick-cmds.length > 0 : Rectangle {
                                                     height: 20px;
                                                     y: (parent.height - self.height) / 2;
@@ -1756,23 +2468,6 @@ export component IslandWindow inherits Window {
                                                         }
                                                     }
                                                 }
-                                            }
-
-                                            Text {
-                                                text: "一键打开目录、网址、运行本地脚本或粘贴片段";
-                                                color: Theme.muted;
-                                                font-size: 11px;
-                                                wrap: word-wrap;
-                                            }
-
-                                            HorizontalLayout {
-                                                alignment: space-between;
-                                                Text {
-                                                    text: "打开 / 脚本 / 片段";
-                                                    color: Theme.dim;
-                                                    font-size: 10.5px;
-                                                    vertical-alignment: center;
-                                                }
                                                 ChevronRightIcon {
                                                     icon-color: card2-ta.has-hover ? Theme.text : Theme.dim;
                                                     y: (parent.height - self.height) / 2;
@@ -1783,8 +2478,8 @@ export component IslandWindow inherits Window {
 
                                     // Tool 3: 顶岛番茄钟
                                     Rectangle {
-                                        height: 108px;
-                                        border-radius: 12px;
+                                        height: 58px;
+                                        border-radius: 11px;
                                         border-width: 1px;
                                         border-color: card3-ta.has-hover ? Theme.rose : Theme.border;
                                         background: card3-ta.has-hover ? Theme.hover : Theme.panel;
@@ -1796,39 +2491,41 @@ export component IslandWindow inherits Window {
                                             clicked => { root.active-tool = 3; }
                                         }
 
-                                        VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 6px;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 10px;
                                             alignment: space-between;
 
                                             HorizontalLayout {
-                                                alignment: space-between;
-                                                spacing: 8px;
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-                                                    Rectangle {
-                                                        width: 28px;
-                                                        height: 28px;
-                                                        border-radius: 7px;
-                                                        background: Theme.sub;
-                                                        border-width: 1px;
-                                                        border-color: Theme.line;
-                                                        ClockIcon {
-                                                            width: 16px;
-                                                            height: 16px;
-                                                            icon-color: Theme.rose;
-                                                            x: (parent.width - self.width) / 2;
-                                                            y: (parent.height - self.height) / 2;
-                                                        }
-                                                    }
-                                                    Text {
-                                                        text: "顶岛番茄钟";
-                                                        color: Theme.text;
-                                                        font-size: 13.5px;
-                                                        font-weight: 600;
-                                                        vertical-alignment: center;
+                                                spacing: 10px;
+                                                Rectangle {
+                                                    width: 30px;
+                                                    height: 30px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 8px;
+                                                    background: Theme.sub;
+                                                    border-width: 1px;
+                                                    border-color: Theme.line;
+                                                    ClockIcon {
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        icon-color: Theme.rose;
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
                                                     }
                                                 }
+                                                Text {
+                                                    text: "番茄钟";
+                                                    color: Theme.text;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
                                                 if root.pomo-active || root.pomo-rounds > 0 : Rectangle {
                                                     height: 20px;
                                                     y: (parent.height - self.height) / 2;
@@ -1849,23 +2546,6 @@ export component IslandWindow inherits Window {
                                                             vertical-alignment: center;
                                                         }
                                                     }
-                                                }
-                                            }
-
-                                            Text {
-                                                text: "25 分钟专注与 5 分钟休息，胶囊底部显示进度光带";
-                                                color: Theme.muted;
-                                                font-size: 11px;
-                                                wrap: word-wrap;
-                                            }
-
-                                            HorizontalLayout {
-                                                alignment: space-between;
-                                                Text {
-                                                    text: root.pomo-running ? "计时进行中" : "点击开启专注";
-                                                    color: Theme.dim;
-                                                    font-size: 10.5px;
-                                                    vertical-alignment: center;
                                                 }
                                                 ChevronRightIcon {
                                                     icon-color: card3-ta.has-hover ? Theme.text : Theme.dim;
@@ -1897,14 +2577,14 @@ export component IslandWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 8px;
                                             Text {
-                                                text: "最近捕获的接口 JSON";
+                                                text: "最近捕获";
                                                 color: Theme.text;
                                                 font-size: 14px;
                                                 font-weight: 700;
                                                 vertical-alignment: center;
                                             }
                                             if root.captures-total-count > 0 : Text {
-                                                text: root.captures-total-count + " 条 · 自动识别环境域名";
+                                                text: root.captures-total-count + " 条";
                                                 color: Theme.dim;
                                                 font-size: 11.5px;
                                                 vertical-alignment: center;
@@ -2148,96 +2828,97 @@ export component IslandWindow inherits Window {
                             vertical-stretch: 1;
                             spacing: 0px;
 
-                            // Unified action toolbar (with Back to Toolbox)
+                            // Minimal action toolbar (borderless ghost controls, zero competing white blocks)
                             Rectangle {
-                                height: 44px;
-                                background: Theme.sub;
+                                height: 38px;
+                                background: transparent;
                                 HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    spacing: 8px;
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 6px;
                                     alignment: space-between;
 
                                     HorizontalLayout {
-                                        spacing: 8px;
+                                        spacing: 4px;
                                         IconActionBtn {
                                             compact: true;
+                                            ghost: true;
                                             icon: "back";
-                                            label: "返回工具箱";
+                                            label: "工具箱";
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.active-tool = -1; }
                                         }
-                                        if root.captures-total-count > 0 && !root.json-raw-mode : ActionBtn {
+                                        if root.captures-total-count > 0 && !root.json-raw-mode : SoftPill {
                                             compact: true;
-                                            label: root.json-sidebar-open ? "收起抓包栏" : ("展开抓包栏 (" + root.captures-total-count + ")");
+                                            show-dot: true;
+                                            dot-color: Theme.sky;
+                                            active: root.json-sidebar-open;
+                                            label: "抓包 " + root.captures-total-count;
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.json-sidebar-open = !root.json-sidebar-open; }
                                         }
                                         Rectangle {
                                             width: 1px;
-                                            height: 16px;
+                                            height: 14px;
                                             y: (parent.height - self.height) / 2;
                                             background: Theme.line;
                                         }
-                                        ActionBtn {
+                                        GhostBtn {
                                             compact: true;
-                                            active: true;
-                                            label: "从剪贴板载入";
+                                            label: "剪贴板";
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.json-load-clipboard(); }
                                         }
-                                        ActionBtn {
+                                        GhostBtn {
                                             compact: true;
-                                            label: "打开文件";
+                                            label: "文件";
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.json-load-file(); }
                                         }
                                     }
 
                                     HorizontalLayout {
-                                        spacing: 6px;
-                                        if root.json-has-doc : ActionBtn {
+                                        spacing: 4px;
+                                        if root.json-has-doc : GhostBtn {
                                             compact: true;
-                                            label: "复制格式化全文";
+                                            label: "复制全文";
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.json-copy-full(true); }
                                         }
-                                        if root.json-has-doc : ActionBtn {
+                                        if root.json-has-doc : GhostBtn {
                                             compact: true;
-                                            label: "复制压缩全文";
+                                            label: "压缩";
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.json-copy-full(false); }
                                         }
                                         if root.json-has-doc : Rectangle {
                                             width: 1px;
-                                            height: 16px;
+                                            height: 14px;
                                             y: (parent.height - self.height) / 2;
                                             background: Theme.line;
                                         }
-                                        // Segmented view mode switcher (Tree Search vs Raw Text Editor)
+                                        // Calm segmented mode switcher (soft highlight instead of solid white)
                                         Rectangle {
-                                            height: 26px;
+                                            height: 24px;
                                             y: (parent.height - self.height) / 2;
-                                            border-radius: 7px;
-                                            border-width: 1px;
-                                            border-color: Theme.line;
-                                            background: Theme.bg;
+                                            border-radius: 6px;
+                                            background: Theme.sub;
 
                                             HorizontalLayout {
                                                 padding: 2px;
                                                 spacing: 2px;
 
                                                 Rectangle {
-                                                    border-radius: 5px;
+                                                    border-radius: 4px;
                                                     background: !root.json-raw-mode
-                                                        ? Theme.btn
+                                                        ? Theme.active
                                                         : (mode-tree-ta.has-hover ? Theme.hover : transparent);
                                                     HorizontalLayout {
-                                                        padding-left: 9px;
-                                                        padding-right: 9px;
+                                                        padding-left: 8px;
+                                                        padding-right: 8px;
                                                         Text {
-                                                            text: "树形检索";
-                                                            color: !root.json-raw-mode ? Theme.btn-fg : Theme.muted;
+                                                            text: "树形";
+                                                            color: !root.json-raw-mode ? Theme.text : Theme.muted;
                                                             font-size: 11px;
                                                             font-weight: !root.json-raw-mode ? 600 : 400;
                                                             vertical-alignment: center;
@@ -2252,16 +2933,16 @@ export component IslandWindow inherits Window {
                                                 }
 
                                                 Rectangle {
-                                                    border-radius: 5px;
+                                                    border-radius: 4px;
                                                     background: root.json-raw-mode
-                                                        ? Theme.btn
+                                                        ? Theme.active
                                                         : (mode-raw-ta.has-hover ? Theme.hover : transparent);
                                                     HorizontalLayout {
-                                                        padding-left: 9px;
-                                                        padding-right: 9px;
+                                                        padding-left: 8px;
+                                                        padding-right: 8px;
                                                         Text {
-                                                            text: "原文编辑";
-                                                            color: root.json-raw-mode ? Theme.btn-fg : Theme.muted;
+                                                            text: "原文";
+                                                            color: root.json-raw-mode ? Theme.text : Theme.muted;
                                                             font-size: 11px;
                                                             font-weight: root.json-raw-mode ? 600 : 400;
                                                             vertical-alignment: center;
@@ -2289,23 +2970,26 @@ export component IslandWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: space-between;
                                     Text {
-                                        text: "适合手写/编辑中小体积 JSON；10MB+ 大响应请用上方「从剪贴板载入」或代理捕获。";
-                                        color: Theme.muted;
+                                        text: "粘贴或编辑 JSON 后点击解析进入树形检索";
+                                        color: Theme.dim;
                                         font-size: 11.5px;
                                         vertical-alignment: center;
                                     }
                                     HorizontalLayout {
-                                        spacing: 6px;
+                                        spacing: 4px;
                                         ActionBtn {
+                                            compact: true;
                                             active: true;
-                                            label: "解析进入快速检索";
+                                            label: "解析检索";
                                             clicked => { root.json-parse-raw(root.json-raw-text); }
                                         }
-                                        ActionBtn {
+                                        GhostBtn {
+                                            compact: true;
                                             label: "格式化";
                                             clicked => { root.json-format-raw(true); }
                                         }
-                                        ActionBtn {
+                                        GhostBtn {
+                                            compact: true;
                                             label: "压缩";
                                             clicked => { root.json-format-raw(false); }
                                         }
@@ -2318,86 +3002,90 @@ export component IslandWindow inherits Window {
                                 }
                             }
 
-                            // Explore & Search mode (Collapsible Left Capture Sidebar + Right JSON Inspector)
+                            // Explore & Search mode (Collapsible Left Capture Sidebar + Spacious JSON Inspector)
                             if !root.json-raw-mode : HorizontalLayout {
                                 vertical-stretch: 1;
                                 spacing: 0px;
 
-                                // Left Collapsible Capture Sidebar
+                                // Left Collapsible Capture Sidebar (224px, host filters only shown when 2+ hosts exist)
                                 if root.json-sidebar-open && root.captures-total-count > 0 : Rectangle {
-                                    width: 268px;
+                                    width: 224px;
                                     background: Theme.sub;
 
                                     VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 8px;
+                                        padding: 8px;
+                                        spacing: 6px;
 
                                         HorizontalLayout {
+                                            padding-left: 4px;
                                             alignment: space-between;
                                             Text {
-                                                text: "接口捕获 (" + root.captures-total-count + ")";
-                                                color: Theme.text;
-                                                font-size: 12px;
+                                                text: "抓包 · " + root.captures-total-count;
+                                                color: Theme.muted;
+                                                font-size: 11.5px;
                                                 font-weight: 600;
                                                 vertical-alignment: center;
                                             }
-                                            ActionBtn {
+                                            GhostBtn {
                                                 compact: true;
-                                                label: root.capture-host-filter == "" ? "全部清空" : "清空当前";
+                                                danger: true;
+                                                label: root.capture-host-filter == "" ? "清空" : "清空当前";
                                                 y: (parent.height - self.height) / 2;
                                                 clicked => { root.json-clear-captures(); }
                                             }
                                         }
 
-                                        if root.capture-host-filters.length > 0 : ScrollView {
-                                            height: 36px;
+                                        if root.capture-host-filters.length > 1 : ScrollView {
+                                            height: 32px;
                                             vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                                             horizontal-scrollbar-policy: ScrollBarPolicy.as-needed;
                                             HorizontalLayout {
-                                                padding-top: 0px;
-                                                padding-bottom: 12px;
-                                                spacing: 5px;
+                                                padding-bottom: 8px;
+                                                spacing: 4px;
                                                 alignment: start;
-                                                ActionBtn {
+                                                SoftPill {
                                                     compact: true;
                                                     active: root.capture-host-filter == "";
                                                     label: "全部 " + root.captures-total-count;
-                                                    y: 0px;
                                                     clicked => { root.json-set-host-filter(""); }
                                                 }
-                                                for hf in root.capture-host-filters : ActionBtn {
+                                                for hf in root.capture-host-filters : SoftPill {
                                                     compact: true;
                                                     active: hf.active;
                                                     label: hf.short-tag + " " + hf.count;
-                                                    y: 0px;
                                                     clicked => { root.json-set-host-filter(hf.host); }
                                                 }
                                             }
                                         }
 
-                                        MatteDivider {}
-
                                         ScrollView {
                                             vertical-stretch: 1;
                                             VerticalLayout {
-                                                spacing: 6px;
+                                                spacing: 3px;
                                                 alignment: start;
                                                 for cap in root.captures : Rectangle {
-                                                    height: 54px;
-                                                    border-radius: 8px;
-                                                    border-width: 1px;
-                                                    border-color: cap.active ? Theme.sky : Theme.line;
-                                                    background: cap.active ? Theme.active : (sb-open-ta.has-hover ? Theme.hover : Theme.panel);
+                                                    height: 48px;
+                                                    border-radius: 7px;
+                                                    background: cap.active ? Theme.active : (sb-open-ta.has-hover ? Theme.hover : transparent);
+
+                                                    if cap.active : Rectangle {
+                                                        x: 0px;
+                                                        y: (parent.height - 20px) / 2;
+                                                        width: 2.5px;
+                                                        height: 20px;
+                                                        border-radius: 2px;
+                                                        background: Theme.sky;
+                                                    }
 
                                                     VerticalLayout {
-                                                        padding-left: 8px;
-                                                        padding-right: 6px;
-                                                        padding-top: 6px;
-                                                        padding-bottom: 6px;
-                                                        spacing: 4px;
+                                                        padding-left: 9px;
+                                                        padding-right: 4px;
+                                                        padding-top: 5px;
+                                                        padding-bottom: 5px;
+                                                        spacing: 3px;
 
                                                         HorizontalLayout {
-                                                            spacing: 5px;
+                                                            spacing: 4px;
 
                                                             Rectangle {
                                                                 horizontal-stretch: 1;
@@ -2415,7 +3103,7 @@ export component IslandWindow inherits Window {
                                                                         color: Theme.text;
                                                                         font-family: "Consolas";
                                                                         font-size: 11px;
-                                                                        font-weight: 600;
+                                                                        font-weight: cap.active ? 600 : 500;
                                                                         min-width: 0px;
                                                                         horizontal-stretch: 1;
                                                                         overflow: elide;
@@ -2430,27 +3118,12 @@ export component IslandWindow inherits Window {
                                                                 }
                                                             }
 
-                                                            Rectangle {
-                                                                width: 34px;
-                                                                height: 18px;
+                                                            GhostBtn {
+                                                                compact: true;
+                                                                danger: true;
+                                                                label: "×";
                                                                 y: (parent.height - self.height) / 2;
-                                                                border-radius: 4px;
-                                                                border-width: 1px;
-                                                                border-color: sb-del-ta.has-hover ? Theme.danger-border : Theme.line;
-                                                                background: sb-del-ta.has-hover ? Theme.danger-bg : Theme.sub;
-                                                                Text {
-                                                                    text: "删除";
-                                                                    color: sb-del-ta.has-hover ? Theme.danger-fg : Theme.dim;
-                                                                    font-size: 10px;
-                                                                    horizontal-alignment: center;
-                                                                    vertical-alignment: center;
-                                                                }
-                                                                sb-del-ta := TouchArea {
-                                                                    width: 100%;
-                                                                    height: 100%;
-                                                                    mouse-cursor: pointer;
-                                                                    clicked => { root.json-delete-capture(cap.id); }
-                                                                }
+                                                                clicked => { root.json-delete-capture(cap.id); }
                                                             }
                                                         }
 
@@ -2459,20 +3132,11 @@ export component IslandWindow inherits Window {
                                                             HorizontalLayout {
                                                                 spacing: 6px;
                                                                 Text {
-                                                                    text: cap.host != "" ? cap.host : cap.url;
+                                                                    text: cap.size-label + " · " + cap.captured-time;
                                                                     color: Theme.dim;
                                                                     font-family: "Consolas";
                                                                     font-size: 10px;
-                                                                    min-width: 0px;
-                                                                    horizontal-stretch: 1;
                                                                     overflow: elide;
-                                                                    vertical-alignment: center;
-                                                                }
-                                                                Text {
-                                                                    text: cap.size-label + " · " + cap.captured-time;
-                                                                    color: Theme.muted;
-                                                                    font-family: "Consolas";
-                                                                    font-size: 10px;
                                                                     vertical-alignment: center;
                                                                 }
                                                             }
@@ -2501,41 +3165,68 @@ export component IslandWindow inherits Window {
                                     min-width: 0px;
                                     spacing: 0px;
 
-                                // Search bar (visible when a doc is loaded or error/loading exists)
+                                // Search bar + soft segmented scope track (zero competing borders)
                                 if root.json-has-doc || root.json-loading || root.json-error != "" : Rectangle {
-                                    height: 42px;
+                                    height: 40px;
                                     HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        spacing: 6px;
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 8px;
 
                                         LineEdit {
                                             horizontal-stretch: 1;
                                             height: 28px;
                                             y: (parent.height - self.height) / 2;
                                             text <=> root.json-search-query;
-                                            placeholder-text: "极速检索键名、值、多关键词空格分隔，或直查路径 $.data.list[0].id …";
+                                            placeholder-text: "搜索键名、值或路径 $.a.b";
                                             edited(val) => { root.json-search-changed(val, root.json-search-scope); }
                                         }
 
-                                        for sc in [
-                                            { id: "all", lbl: "全部" },
-                                            { id: "key", lbl: "键名" },
-                                            { id: "value", lbl: "值" },
-                                            { id: "path", lbl: "路径" },
-                                        ] : ActionBtn {
-                                            compact: true;
-                                            label: sc.lbl;
-                                            active: root.json-search-scope == sc.id;
+                                        Rectangle {
+                                            height: 26px;
                                             y: (parent.height - self.height) / 2;
-                                            clicked => {
-                                                root.json-search-scope = sc.id;
-                                                root.json-search-changed(root.json-search-query, sc.id);
+                                            border-radius: 7px;
+                                            background: Theme.sub;
+                                            HorizontalLayout {
+                                                padding: 2px;
+                                                spacing: 2px;
+                                                for sc in [
+                                                    { id: "all", lbl: "全部" },
+                                                    { id: "key", lbl: "键名" },
+                                                    { id: "value", lbl: "值" },
+                                                    { id: "path", lbl: "路径" },
+                                                ] : Rectangle {
+                                                    border-radius: 5px;
+                                                    background: root.json-search-scope == sc.id
+                                                        ? Theme.active
+                                                        : (sc-ta.has-hover ? Theme.hover : transparent);
+                                                    HorizontalLayout {
+                                                        padding-left: 8px;
+                                                        padding-right: 8px;
+                                                        Text {
+                                                            text: sc.lbl;
+                                                            color: root.json-search-scope == sc.id ? Theme.text : Theme.muted;
+                                                            font-size: 11px;
+                                                            font-weight: root.json-search-scope == sc.id ? 600 : 400;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                    sc-ta := TouchArea {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            root.json-search-scope = sc.id;
+                                                            root.json-search-changed(root.json-search-query, sc.id);
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
-                                        if root.json-showing-search && root.json-search-hits.length > 0 : ActionBtn {
+                                        if root.json-showing-search && root.json-search-hits.length > 0 : SoftPill {
                                             compact: true;
+                                            accent: true;
                                             label: "复制命中值";
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.json-copy-search-values(); }
@@ -2544,10 +3235,10 @@ export component IslandWindow inherits Window {
                                     MatteDivider { y: parent.height - 1px; width: 100%; }
                                 }
 
-                                // Structured Summary strip (left elidable source + right never-truncated metrics)
+                                // Quiet single-line meta strip (no heavy background box)
                                 if root.json-summary-line != "" || root.json-error != "" || root.json-loading : Rectangle {
-                                    height: 30px;
-                                    background: Theme.sub;
+                                    height: 26px;
+                                    background: transparent;
                                     HorizontalLayout {
                                         padding-left: 12px;
                                         padding-right: 12px;
@@ -2564,10 +3255,10 @@ export component IslandWindow inherits Window {
                                                 y: (parent.height - self.height) / 2;
                                             }
                                             Text {
-                                                text: root.json-loading ? "正在高速解析超大 JSON…"
+                                                text: root.json-loading ? "正在高速解析 JSON…"
                                                     : (root.json-error != "" ? root.json-error : root.json-summary-line);
-                                                color: root.json-error != "" ? Theme.danger-fg : Theme.text;
-                                                font-size: 11px;
+                                                color: root.json-error != "" ? Theme.danger-fg : Theme.muted;
+                                                font-size: 10.5px;
                                                 font-family: "Consolas";
                                                 min-width: 0px;
                                                 horizontal-stretch: 1;
@@ -2581,15 +3272,15 @@ export component IslandWindow inherits Window {
                                             alignment: end;
                                             if root.json-summary-meta != "" : Text {
                                                 text: root.json-summary-meta;
-                                                color: Theme.muted;
-                                                font-size: 11px;
+                                                color: Theme.dim;
+                                                font-size: 10.5px;
                                                 font-family: "Consolas";
                                                 vertical-alignment: center;
                                             }
                                             if root.json-search-stats != "" : Text {
                                                 text: root.json-search-stats;
                                                 color: Theme.emerald;
-                                                font-size: 11px;
+                                                font-size: 10.5px;
                                                 font-weight: 600;
                                                 vertical-alignment: center;
                                             }
@@ -2602,8 +3293,8 @@ export component IslandWindow inherits Window {
                                 if !root.json-has-doc && !root.json-loading : Rectangle {
                                     vertical-stretch: 1;
                                     Rectangle {
-                                        width: 470px;
-                                        height: 210px;
+                                        width: 440px;
+                                        height: 196px;
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         border-radius: 14px;
@@ -2612,19 +3303,17 @@ export component IslandWindow inherits Window {
                                         background: Theme.panel;
 
                                         VerticalLayout {
-                                            padding: 24px;
+                                            padding: 22px;
                                             spacing: 12px;
                                             alignment: center;
 
                                             HorizontalLayout {
                                                 alignment: center;
                                                 Rectangle {
-                                                    width: 40px;
-                                                    height: 40px;
+                                                    width: 38px;
+                                                    height: 38px;
                                                     border-radius: 10px;
                                                     background: Theme.sub;
-                                                    border-width: 1px;
-                                                    border-color: Theme.line;
                                                     BracesIcon {
                                                         icon-color: Theme.sky;
                                                         x: (parent.width - self.width) / 2;
@@ -2635,35 +3324,29 @@ export component IslandWindow inherits Window {
                                             Text {
                                                 text: "尚未载入 JSON 文档";
                                                 color: Theme.text;
-                                                font-size: 14.5px;
+                                                font-size: 14px;
                                                 font-weight: 600;
-                                                horizontal-alignment: center;
-                                            }
-                                            Text {
-                                                text: "支持 13MB+ 超大 Postman 响应毫秒解析、键/值/路径极速检索与懒加载展开";
-                                                color: Theme.muted;
-                                                font-size: 12px;
                                                 horizontal-alignment: center;
                                             }
                                             HorizontalLayout {
                                                 alignment: center;
-                                                spacing: 8px;
+                                                spacing: 6px;
                                                 ActionBtn {
                                                     active: true;
                                                     label: "从剪贴板载入";
                                                     clicked => { root.json-load-clipboard(); }
                                                 }
-                                                ActionBtn {
-                                                    label: "打开本地文件";
+                                                GhostBtn {
+                                                    label: "打开文件";
                                                     clicked => { root.json-load-file(); }
                                                 }
-                                                ActionBtn {
-                                                    label: "原文编辑 / 粘贴";
+                                                GhostBtn {
+                                                    label: "原文粘贴";
                                                     clicked => { root.json-toggle-mode(true); }
                                                 }
                                             }
                                             Text {
-                                                text: "或将 Postman HTTP 代理指向 127.0.0.1:27182 自动捕获大响应";
+                                                text: "支持大体积 JSON 与代理 127.0.0.1:27182 自动捕获";
                                                 color: Theme.dim;
                                                 font-size: 11px;
                                                 horizontal-alignment: center;
@@ -2672,86 +3355,95 @@ export component IslandWindow inherits Window {
                                     }
                                 }
 
-                                // Main tree / hits + right detail split (when doc is loaded)
+                                // Main tree / hits + right detail split (spacious tree width!)
                                 if root.json-has-doc : HorizontalLayout {
                                     vertical-stretch: 1;
                                     spacing: 0px;
 
                                     // Left tree or search results
                                     Rectangle {
-                                        width: (root.json-sidebar-open && root.captures-total-count > 0) ? 380px : 540px;
+                                        width: (root.json-sidebar-open && root.captures-total-count > 0) ? 430px : 570px;
 
                                         if !root.json-showing-search : ListView {
                                             width: 100%;
                                             height: 100%;
                                             for node in root.json-tree-rows : Rectangle {
-                                                height: 28px;
-                                                background: node.selected
-                                                    ? Theme.active
-                                                    : (nt.has-hover ? Theme.hover : transparent);
+                                                height: 27px;
+                                                background: transparent;
 
-                                                nt := TouchArea {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    mouse-cursor: pointer;
-                                                    clicked => {
-                                                        if (node.is-load-more) {
-                                                            root.json-load-more(node.load-more-parent, node.load-more-offset);
-                                                        } else {
-                                                            root.json-node-select(node.path);
-                                                            if (node.expandable) {
-                                                                root.json-node-toggle(node.path);
+                                                Rectangle {
+                                                    x: 6px;
+                                                    y: 1px;
+                                                    width: max(0px, parent.width - 12px);
+                                                    height: parent.height - 2px;
+                                                    border-radius: 5px;
+                                                    background: node.selected
+                                                        ? Theme.active
+                                                        : (nt.has-hover ? Theme.hover : transparent);
+
+                                                    nt := TouchArea {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            if (node.is-load-more) {
+                                                                root.json-load-more(node.load-more-parent, node.load-more-offset);
+                                                            } else {
+                                                                root.json-node-select(node.path);
+                                                                if (node.expandable) {
+                                                                    root.json-node-toggle(node.path);
+                                                                }
                                                             }
                                                         }
                                                     }
-                                                }
 
-                                                HorizontalLayout {
-                                                    padding-left: 10px + node.depth * 14px;
-                                                    padding-right: 10px;
-                                                    spacing: 5px;
-                                                    alignment: start;
+                                                    HorizontalLayout {
+                                                        padding-left: 6px + node.depth * 14px;
+                                                        padding-right: 8px;
+                                                        spacing: 5px;
+                                                        alignment: start;
 
-                                                    if !node.is-load-more && node.expandable && node.expanded : ChevronDownIcon {
-                                                        icon-color: Theme.dim;
-                                                        y: (parent.height - self.height) / 2;
-                                                    }
-                                                    if !node.is-load-more && node.expandable && !node.expanded : ChevronRightIcon {
-                                                        icon-color: Theme.dim;
-                                                        y: (parent.height - self.height) / 2;
-                                                    }
-                                                    if !node.is-load-more && !node.expandable : Rectangle {
-                                                        width: 10px;
-                                                        height: 10px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        Rectangle {
-                                                            width: 3px;
-                                                            height: 3px;
-                                                            x: 3.5px;
-                                                            y: 3.5px;
-                                                            border-radius: 2px;
-                                                            background: Theme.dim;
+                                                        if !node.is-load-more && node.expandable && node.expanded : ChevronDownIcon {
+                                                            icon-color: Theme.dim;
+                                                            y: (parent.height - self.height) / 2;
                                                         }
-                                                    }
-                                                    Text {
-                                                        text: node.is-load-more ? node.preview : (node.key + " : ");
-                                                        color: node.is-load-more ? Theme.sky : Theme.text;
-                                                        font-size: 11.5px;
-                                                        font-family: "Consolas";
-                                                        font-weight: node.expandable || node.is-load-more ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                    }
-                                                    if !node.is-load-more : Text {
-                                                        text: node.preview;
-                                                        color: node.value-type == "string" ? Theme.emerald
-                                                             : node.value-type == "number" ? Theme.amber
-                                                             : node.value-type == "boolean" ? Theme.sky
-                                                             : Theme.muted;
-                                                        font-size: 11.5px;
-                                                        font-family: "Consolas";
-                                                        overflow: elide;
-                                                        horizontal-stretch: 1;
-                                                        vertical-alignment: center;
+                                                        if !node.is-load-more && node.expandable && !node.expanded : ChevronRightIcon {
+                                                            icon-color: Theme.dim;
+                                                            y: (parent.height - self.height) / 2;
+                                                        }
+                                                        if !node.is-load-more && !node.expandable : Rectangle {
+                                                            width: 10px;
+                                                            height: 10px;
+                                                            y: (parent.height - self.height) / 2;
+                                                            Rectangle {
+                                                                width: 3px;
+                                                                height: 3px;
+                                                                x: 3.5px;
+                                                                y: 3.5px;
+                                                                border-radius: 2px;
+                                                                background: Theme.dim;
+                                                            }
+                                                        }
+                                                        Text {
+                                                            text: node.is-load-more ? node.preview : (node.key + " : ");
+                                                            color: node.is-load-more ? Theme.sky : Theme.text;
+                                                            font-size: 11.5px;
+                                                            font-family: "Consolas";
+                                                            font-weight: node.expandable || node.is-load-more ? 600 : 500;
+                                                            vertical-alignment: center;
+                                                        }
+                                                        if !node.is-load-more : Text {
+                                                            text: node.preview;
+                                                            color: node.value-type == "string" ? Theme.emerald
+                                                                 : node.value-type == "number" ? Theme.amber
+                                                                 : node.value-type == "boolean" ? Theme.sky
+                                                                 : Theme.muted;
+                                                            font-size: 11.5px;
+                                                            font-family: "Consolas";
+                                                            overflow: elide;
+                                                            horizontal-stretch: 1;
+                                                            vertical-alignment: center;
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2761,44 +3453,51 @@ export component IslandWindow inherits Window {
                                             width: 100%;
                                             height: 100%;
                                             for hit in root.json-search-hits : Rectangle {
-                                                height: 44px;
-                                                background: hit.path == root.json-sel-path
-                                                    ? Theme.active
-                                                    : (ht.has-hover ? Theme.hover : transparent);
-                                                ht := TouchArea {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.json-node-select(hit.path); }
-                                                }
-                                                VerticalLayout {
-                                                    padding-left: 12px;
-                                                    padding-right: 10px;
-                                                    alignment: center;
-                                                    spacing: 2px;
-                                                    Text {
-                                                        text: hit.path;
-                                                        color: Theme.sky;
-                                                        font-size: 11px;
-                                                        font-family: "Consolas";
-                                                        overflow: elide;
+                                                height: 42px;
+                                                background: transparent;
+                                                Rectangle {
+                                                    x: 6px;
+                                                    y: 2px;
+                                                    width: max(0px, parent.width - 12px);
+                                                    height: parent.height - 4px;
+                                                    border-radius: 6px;
+                                                    background: hit.path == root.json-sel-path
+                                                        ? Theme.active
+                                                        : (ht.has-hover ? Theme.hover : transparent);
+                                                    ht := TouchArea {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.json-node-select(hit.path); }
                                                     }
-                                                    Text {
-                                                        text: hit.key + " : " + hit.preview;
-                                                        color: Theme.text;
-                                                        font-size: 11.5px;
-                                                        font-family: "Consolas";
-                                                        overflow: elide;
+                                                    VerticalLayout {
+                                                        padding-left: 10px;
+                                                        padding-right: 10px;
+                                                        alignment: center;
+                                                        spacing: 2px;
+                                                        Text {
+                                                            text: hit.path;
+                                                            color: Theme.sky;
+                                                            font-size: 10.5px;
+                                                            font-family: "Consolas";
+                                                            overflow: elide;
+                                                        }
+                                                        Text {
+                                                            text: hit.key + " : " + hit.preview;
+                                                            color: Theme.text;
+                                                            font-size: 11.5px;
+                                                            font-family: "Consolas";
+                                                            overflow: elide;
+                                                        }
                                                     }
                                                 }
-                                                MatteDivider { y: parent.height - 1px; width: 100%; }
                                             }
                                         }
                                     }
 
                                     Rectangle { width: 1px; background: Theme.line; }
 
-                                    // Right node inspector
+                                    // Right node inspector (clean header, 1 crisp CTA + quiet secondary actions)
                                     Rectangle {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
@@ -2806,7 +3505,7 @@ export component IslandWindow inherits Window {
                                             spacing: 8px;
 
                                             if root.json-sel-path == "" : Text {
-                                                text: "点击左侧任意节点预览详情并一键复制子树";
+                                                text: "点击左侧任意节点查看详情";
                                                 color: Theme.dim;
                                                 font-size: 12px;
                                                 horizontal-alignment: center;
@@ -2834,12 +3533,13 @@ export component IslandWindow inherits Window {
                                                         Text {
                                                             text: root.json-sel-meta;
                                                             color: Theme.dim;
-                                                            font-size: 11px;
+                                                            font-size: 10.5px;
                                                         }
                                                     }
-                                                    ActionBtn {
+                                                    GhostBtn {
                                                         compact: true;
                                                         label: "复制路径";
+                                                        y: (parent.height - self.height) / 2;
                                                         clicked => { root.copy-plain(root.json-sel-path); }
                                                     }
                                                 }
@@ -2852,6 +3552,7 @@ export component IslandWindow inherits Window {
                                                 }
 
                                                 HorizontalLayout {
+                                                    alignment: start;
                                                     spacing: 6px;
                                                     ActionBtn {
                                                         compact: true;
@@ -2859,13 +3560,14 @@ export component IslandWindow inherits Window {
                                                         label: "复制值";
                                                         clicked => { root.json-copy-node(root.json-sel-path, false); }
                                                     }
-                                                    ActionBtn {
+                                                    GhostBtn {
                                                         compact: true;
                                                         label: "格式化复制";
                                                         clicked => { root.json-copy-node(root.json-sel-path, true); }
                                                     }
-                                                    if root.json-sel-nested-json : ActionBtn {
+                                                    if root.json-sel-nested-json : SoftPill {
                                                         compact: true;
+                                                        accent: true;
                                                         label: "解析嵌套 JSON";
                                                         clicked => { root.json-parse-nested(); }
                                                     }
@@ -3311,6 +4013,98 @@ export component IslandWindow inherits Window {
                 }
             }
         }
+        }
+
+        // ================= FLOATING FRAMELESS COMBO STYLE 2 HUD (Sibling of shell — Zero Clipping, Zero Height Jump!) =================
+        if !root.dock-transition-hidden && root.morph-progress < 0.12 && root.combo-tier > 0 && root.combo-count >= 5 && root.drop-hover-hint == "" : Rectangle {
+            property <color> tier-col: root.combo-tier >= 3
+                ? #38bdf8
+                : (root.combo-tier == 2 ? #f97316 : #10b981);
+            property <bool> align-right: root.dock-edge == "right";
+            x: root.dock-edge == "top"
+                ? min(root.width - 102px, shell.x + shell.width + 10px)
+                : (root.dock-edge == "right" ? (root.width - 102px) : 6px);
+            y: root.dock-edge == "top"
+                ? max(3px, (root.pill-row-height - 40px) / 2)
+                : max(4px, shell.y - 45px);
+            width: 96px;
+            height: 41px;
+            background: transparent;
+
+            // Crisp contrast shadow layer so frameless neon text pops cleanly over light AND dark windows!
+            Text {
+                x: 1px;
+                y: 1.5px;
+                width: parent.width;
+                height: 26px;
+                text: root.combo-count + "x";
+                color: #00000088;
+                font-size: 20px + 3px * root.combo-bump;
+                font-weight: 900;
+                font-italic: true;
+                horizontal-alignment: parent.align-right ? right : left;
+                vertical-alignment: center;
+            }
+            Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 26px;
+                text: root.combo-count + "x";
+                color: parent.tier-col;
+                font-size: 20px + 3px * root.combo-bump;
+                font-weight: 900;
+                font-italic: true;
+                horizontal-alignment: parent.align-right ? right : left;
+                vertical-alignment: center;
+            }
+
+            // COMBO micro-label
+            Text {
+                x: 1px;
+                y: 25px;
+                width: parent.width;
+                height: 11px;
+                text: "COMBO";
+                color: #00000066;
+                font-family: "Consolas";
+                font-size: 8.5px;
+                font-weight: 700;
+                horizontal-alignment: parent.align-right ? right : left;
+                vertical-alignment: center;
+            }
+            Text {
+                x: 0px;
+                y: 24px;
+                width: parent.width;
+                height: 11px;
+                text: "COMBO";
+                color: Theme.is-dark ? #e2e8f0 : #334155;
+                font-family: "Consolas";
+                font-size: 8.5px;
+                font-weight: 700;
+                horizontal-alignment: parent.align-right ? right : left;
+                vertical-alignment: center;
+            }
+
+            // Slim neon decay bar
+            Rectangle {
+                x: parent.align-right ? (parent.width - 54px) : 0px;
+                y: 37px;
+                width: 54px;
+                height: 2.5px;
+                border-radius: 1.5px;
+                background: #64748b48;
+                clip: true;
+                Rectangle {
+                    x: root.dock-edge == "right" ? (parent.width - self.width) : 0px;
+                    y: 0px;
+                    height: parent.height;
+                    width: parent.width * max(0.0, min(1.0, root.combo-decay));
+                    border-radius: 1.5px;
+                    background: tier-col;
+                }
+            }
+        }
     }
-}
 }

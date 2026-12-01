@@ -1,6 +1,6 @@
 import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
-import { Theme, RosterRow } from "theme.slint";
-import { ActionBtn, SwitchBtn, NavMenuBtn, WidgetToggleCard, MatteDivider } from "widgets.slint";
+import { Theme, RosterRow, AppDockRuleRow } from "theme.slint";
+import { ActionBtn, GhostBtn, SelectDropdown, MiniToggle, SwitchBtn, NavMenuBtn, WidgetToggleCard, MatteDivider } from "widgets.slint";
 
 export component SettingsWindow inherits Window {
     title: "Ledge · 偏好设置";
@@ -18,6 +18,14 @@ export component SettingsWindow inherits Window {
     // Appearance & FX
     in property <string> theme-mode: "system"; // light | dark | system
     in property <string> aura-palette: "tri";  // tri | roxy | sylphy | eris | silver
+    in property <string> dock-edge: "top";     // top | right | left
+    in property <[AppDockRuleRow]> app-dock-rules;
+    in property <[string]> running-app-names;
+    in property <string> active-dock-rule-status: "";
+    in-out property <bool> rule-composer-open: false;
+    in-out property <string> new-rule-app: "";
+    in-out property <string> new-rule-trigger: "maximized"; // maximized | fullscreen | any
+    in-out property <string> new-rule-action: "right";      // right | left | top | hide
     in property <bool> fx-run-anim: true;
     in property <bool> fx-rim-glow: true;
     in property <bool> fx-particles: true;
@@ -50,9 +58,9 @@ export component SettingsWindow inherits Window {
     in-out property <string> preview-action-target: "";
     in-out property <string> preview-action-id: "auto";
     in property <string> preview-action-label: "自动巡演";
-    in property <image> preview-combo-flame-img;
-    in property <int> preview-combo-flame-tier: 0;
-    in property <string> preview-combo-text: "";
+    in property <int> preview-combo-tier: 0;
+    in property <int> preview-combo-count: 0;
+    in property <float> preview-combo-decay: 0.0;
 
     // Top Pill Micro-Widgets
     in property <bool> w-clock: true;
@@ -112,8 +120,16 @@ export component SettingsWindow inherits Window {
     // Callbacks
     callback set-theme-mode(string);
     callback set-aura-palette(string);
+    callback set-dock-edge(string);
+    callback add-app-dock-rule(string, string, string);
+    callback toggle-app-dock-rule(string);
+    callback set-app-dock-rule-trigger(string, string);
+    callback set-app-dock-rule-action(string, string);
+    callback delete-app-dock-rule(string);
+    callback refresh-running-apps();
     callback toggle-fx(string);
     callback toggle-all-fx();
+    callback test-typing-combo();
 
     callback toggle-show-builtins();
     callback set-all-builtins(bool);
@@ -218,49 +234,38 @@ export component SettingsWindow inherits Window {
                         VerticalLayout {
                             padding-left: 8px;
                             padding-top: 2px;
-                            spacing: 2px;
                             Text {
                                 text: "Ledge";
                                 color: Theme.text;
                                 font-size: 16px;
                                 font-weight: 700;
                             }
-                            Text {
-                                text: "纯原生偏好设置 · 实时同步顶岛";
-                                color: Theme.dim;
-                                font-size: 11px;
-                            }
                         }
 
                         VerticalLayout {
-                            spacing: 4px;
+                            spacing: 6px;
                             NavMenuBtn {
                                 label: "外观与动效";
-                                desc: "主题色 · 光效与动效开关";
                                 active: root.section == 0;
                                 clicked => { root.section = 0; }
                             }
                             NavMenuBtn {
                                 label: "展示台与角色";
-                                desc: "角色管理 · 原著专属动作 · 跑道";
                                 active: root.section == 1;
                                 clicked => { root.section = 1; }
                             }
                             NavMenuBtn {
-                                label: "顶岛展示项";
-                                desc: "收起态微组件与自定义短句";
+                                label: "展示项";
                                 active: root.section == 2;
                                 clicked => { root.section = 2; }
                             }
                             NavMenuBtn {
                                 label: "提醒通知";
-                                desc: "接口捕获 · 剪贴板 · 倒计时";
                                 active: root.section == 3;
                                 clicked => { root.section = 3; }
                             }
                             NavMenuBtn {
                                 label: "系统与代理";
-                                desc: "全局热键 · HTTP 代理 · 启动项";
                                 active: root.section == 4;
                                 clicked => { root.section = 4; }
                             }
@@ -321,34 +326,22 @@ export component SettingsWindow inherits Window {
 
                 // Sticky section header
                 Rectangle {
-                    height: 62px;
+                    height: 52px;
                     background: Theme.win-bg;
                     HorizontalLayout {
                         padding-left: 26px;
                         padding-right: 26px;
                         alignment: space-between;
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-                            Text {
-                                text: root.section == 0 ? "外观与动效"
-                                    : root.section == 1 ? "展示台与角色"
-                                    : root.section == 2 ? "顶岛展示项"
-                                    : root.section == 3 ? "提醒通知"
-                                    : "系统与代理";
-                                color: Theme.text;
-                                font-size: 16px;
-                                font-weight: 700;
-                            }
-                            Text {
-                                text: root.section == 0 ? "主题色 · 光效色系 · 动效独立开关"
-                                    : root.section == 1 ? "内置示例预设可整体隐藏或自由改名 · 贴合原著的专属动作引擎"
-                                    : root.section == 2 ? "自由组合收起态胶囊右侧展示的微组件"
-                                    : root.section == 3 ? "收起态底部无割裂滑出提醒，悬停自动暂停倒计时"
-                                    : "全局唤出热键录制 · 本地免证书 HTTP 代理 · 系统行为";
-                                color: Theme.dim;
-                                font-size: 11.5px;
-                            }
+                        Text {
+                            text: root.section == 0 ? "外观与动效"
+                                : root.section == 1 ? "展示台与角色"
+                                : root.section == 2 ? "展示项"
+                                : root.section == 3 ? "提醒通知"
+                                : "系统与代理";
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 700;
+                            vertical-alignment: center;
                         }
                         Rectangle {
                             height: 26px;
@@ -361,7 +354,7 @@ export component SettingsWindow inherits Window {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 Text {
-                                    text: "更改自动保存并即时生效";
+                                    text: "更改即时生效";
                                     color: Theme.dim;
                                     font-size: 11px;
                                     vertical-alignment: center;
@@ -394,11 +387,7 @@ export component SettingsWindow inherits Window {
                                 VerticalLayout {
                                     padding: 18px;
                                     spacing: 14px;
-                                    VerticalLayout {
-                                        spacing: 2px;
-                                        Text { text: "外观主题"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                        Text { text: "顶岛工作台与独立配置窗口同步应用所选主题"; color: Theme.dim; font-size: 11.5px; }
-                                    }
+                                    Text { text: "外观主题"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
                                     HorizontalLayout {
                                         spacing: 10px;
                                         for tm in [
@@ -410,6 +399,24 @@ export component SettingsWindow inherits Window {
                                             label: tm.lbl;
                                             active: root.theme-mode == tm.id;
                                             clicked => { root.set-theme-mode(tm.id); }
+                                        }
+                                    }
+                                    MatteDivider {}
+                                    VerticalLayout {
+                                        spacing: 8px;
+                                        Text { text: "默认停靠位置"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            for de in [
+                                                { id: "top", lbl: "顶部横岛" },
+                                                { id: "right", lbl: "右侧风道" },
+                                                { id: "left", lbl: "左侧风道" },
+                                            ] : ActionBtn {
+                                                horizontal-stretch: 1;
+                                                label: de.lbl;
+                                                active: root.dock-edge == de.id;
+                                                clicked => { root.set-dock-edge(de.id); }
+                                            }
                                         }
                                     }
                                     MatteDivider {}
@@ -435,6 +442,234 @@ export component SettingsWindow inherits Window {
                                 }
                             }
 
+                            // Per-App Custom Docking Rules Card (Minimal flat list + collapsible 1-line composer)
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
+
+                                    // Clean header: title + quiet live status on left, single "+ 添加" toggle on right
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 10px;
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Text {
+                                                text: "按应用自动切换";
+                                                color: Theme.text;
+                                                font-size: 13.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                            if root.active-dock-rule-status != "" : Text {
+                                                text: "· " + root.active-dock-rule-status;
+                                                color: Theme.dim;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        if root.app-dock-rules.length > 0 : GhostBtn {
+                                            compact: true;
+                                            active: root.rule-composer-open;
+                                            label: root.rule-composer-open ? "收起" : "+ 添加";
+                                            clicked => {
+                                                root.rule-composer-open = !root.rule-composer-open;
+                                                if (root.rule-composer-open) {
+                                                    root.refresh-running-apps();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Existing rules: serene flat rows with hairline dividers (no nested boxes, no competing white blocks)
+                                    if root.app-dock-rules.length > 0 : VerticalLayout {
+                                        spacing: 0px;
+                                        for r[idx] in root.app-dock-rules : VerticalLayout {
+                                            spacing: 0px;
+                                            if idx > 0 : MatteDivider {}
+                                            Rectangle {
+                                                height: 40px;
+                                                border-radius: 7px;
+                                                background: row-rule-ta.has-hover ? Theme.hover : transparent;
+
+                                                row-rule-ta := TouchArea {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                }
+
+                                                HorizontalLayout {
+                                                    padding-left: 6px;
+                                                    padding-right: 4px;
+                                                    spacing: 10px;
+                                                    alignment: space-between;
+
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+                                                        horizontal-stretch: 1;
+                                                        min-width: 0px;
+                                                        Text {
+                                                            text: r.app-name;
+                                                            color: r.enabled ? Theme.text : Theme.dim;
+                                                            font-family: "Consolas";
+                                                            font-size: 12.5px;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+                                                        SelectDropdown {
+                                                            compact: true;
+                                                            current-id: r.trigger;
+                                                            current-label: r.trigger-label;
+                                                            options: [
+                                                                { id: "maximized", label: "最大化/全屏" },
+                                                                { id: "fullscreen", label: "仅真全屏" },
+                                                                { id: "any", label: "置前时" },
+                                                            ];
+                                                            y: (parent.height - self.height) / 2;
+                                                            selected(val) => { root.set-app-dock-rule-trigger(r.id, val); }
+                                                        }
+                                                        Text {
+                                                            text: "→";
+                                                            color: Theme.dim;
+                                                            font-size: 11.5px;
+                                                            vertical-alignment: center;
+                                                        }
+                                                        SelectDropdown {
+                                                            compact: true;
+                                                            accent: r.enabled;
+                                                            current-id: r.action;
+                                                            current-label: r.action-label;
+                                                            options: [
+                                                                { id: "right", label: "右侧风道" },
+                                                                { id: "left", label: "左侧风道" },
+                                                                { id: "top", label: "顶部横岛" },
+                                                                { id: "hide", label: "自动隐藏" },
+                                                            ];
+                                                            y: (parent.height - self.height) / 2;
+                                                            selected(val) => { root.set-app-dock-rule-action(r.id, val); }
+                                                        }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+                                                        MiniToggle {
+                                                            on: r.enabled;
+                                                            y: (parent.height - self.height) / 2;
+                                                            clicked => { root.toggle-app-dock-rule(r.id); }
+                                                        }
+                                                        GhostBtn {
+                                                            compact: true;
+                                                            danger: true;
+                                                            label: "×";
+                                                            y: (parent.height - self.height) / 2;
+                                                            clicked => { root.delete-app-dock-rule(r.id); }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Collapsible 1-line inline rule composer (auto-open when empty, or toggled via "+ 添加")
+                                    if root.rule-composer-open || root.app-dock-rules.length == 0 : Rectangle {
+                                        border-radius: 9px;
+                                        background: Theme.sub;
+
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 8px;
+
+                                            // Single horizontal row: Input + cycleable Trigger pill + cycleable Action pill + Add CTA
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                LineEdit {
+                                                    horizontal-stretch: 1;
+                                                    height: 28px;
+                                                    text <=> root.new-rule-app;
+                                                    placeholder-text: "输入应用名，如 chrome / 谷歌浏览器";
+                                                    accepted => {
+                                                        if (root.new-rule-app != "") {
+                                                            root.add-app-dock-rule(root.new-rule-app, root.new-rule-trigger, root.new-rule-action);
+                                                            root.new-rule-app = "";
+                                                            root.rule-composer-open = false;
+                                                        }
+                                                    }
+                                                }
+                                                SelectDropdown {
+                                                    current-id: root.new-rule-trigger;
+                                                    current-label: root.new-rule-trigger == "fullscreen" ? "仅真全屏"
+                                                                 : root.new-rule-trigger == "any" ? "置前时"
+                                                                 : "最大化/全屏";
+                                                    options: [
+                                                        { id: "maximized", label: "最大化/全屏" },
+                                                        { id: "fullscreen", label: "仅真全屏" },
+                                                        { id: "any", label: "置前时" },
+                                                    ];
+                                                    selected(val) => { root.new-rule-trigger = val; }
+                                                }
+                                                SelectDropdown {
+                                                    accent: true;
+                                                    current-id: root.new-rule-action;
+                                                    current-label: root.new-rule-action == "left" ? "左侧风道"
+                                                                 : root.new-rule-action == "top" ? "顶部横岛"
+                                                                 : root.new-rule-action == "hide" ? "自动隐藏"
+                                                                 : "右侧风道";
+                                                    options: [
+                                                        { id: "right", label: "右侧风道" },
+                                                        { id: "left", label: "左侧风道" },
+                                                        { id: "top", label: "顶部横岛" },
+                                                        { id: "hide", label: "自动隐藏" },
+                                                    ];
+                                                    selected(val) => { root.new-rule-action = val; }
+                                                }
+                                                ActionBtn {
+                                                    active: true;
+                                                    label: "添加";
+                                                    clicked => {
+                                                        if (root.new-rule-app != "") {
+                                                            root.add-app-dock-rule(root.new-rule-app, root.new-rule-trigger, root.new-rule-action);
+                                                            root.new-rule-app = "";
+                                                            root.rule-composer-open = false;
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Quiet borderless running-app quick-pick chips + inline refresh link
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                spacing: 6px;
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    alignment: start;
+                                                    Text {
+                                                        text: "运行中";
+                                                        color: Theme.dim;
+                                                        font-size: 11px;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    for app-name in root.running-app-names : GhostBtn {
+                                                        compact: true;
+                                                        active: root.new-rule-app == app-name;
+                                                        label: app-name;
+                                                        clicked => { root.new-rule-app = app-name; }
+                                                    }
+                                                }
+                                                GhostBtn {
+                                                    compact: true;
+                                                    label: "刷新";
+                                                    clicked => { root.refresh-running-apps(); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             Rectangle {
                                 border-radius: 12px;
                                 border-width: 1px;
@@ -445,36 +680,50 @@ export component SettingsWindow inherits Window {
                                     spacing: 10px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "动效独立开关"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text { text: "办公演示时可一键静默全部动效"; color: Theme.dim; font-size: 11.5px; }
-                                        }
+                                        Text { text: "动效开关"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                         ActionBtn {
                                             label: root.any-fx-on ? "一键全静默" : "恢复全部动效";
                                             clicked => { root.toggle-all-fx(); }
                                         }
                                     }
                                     for fx in [
-                                        { id: "runAnim", lbl: "角色骨骼与原著动作动画", desc: "关闭后角色保持静态高清展示", on: root.fx-run-anim },
-                                        { id: "rimGlow", lbl: "顶岛外缘流光边框", desc: "围绕顶岛轮廓缓慢流动的柔和色带", on: root.fx-rim-glow },
-                                        { id: "particles", lbl: "外围飘散粒子与火花", desc: "顶岛外侧与角色施法/剑气微粒", on: root.fx-particles },
-                                        { id: "magicCircle", lbl: "展开波纹光环", desc: "展开或收起工作台时的柔和扩散动效", on: root.fx-magic-circle },
-                                        { id: "audioWave", lbl: "顶岛律动条", desc: "收起态右侧的轻量跳动装饰条", on: root.fx-audio-wave },
+                                        { id: "runAnim", lbl: "角色动作动画", on: root.fx-run-anim },
+                                        { id: "rimGlow", lbl: "外缘流光边框", on: root.fx-rim-glow },
+                                        { id: "particles", lbl: "外围粒子与火花", on: root.fx-particles },
+                                        { id: "magicCircle", lbl: "展开波纹光环", on: root.fx-magic-circle },
+                                        { id: "audioWave", lbl: "律动装饰条", on: root.fx-audio-wave },
                                     ] : VerticalLayout {
                                         spacing: 10px;
                                         MatteDivider {}
                                         HorizontalLayout {
                                             alignment: space-between;
-                                            VerticalLayout {
-                                                spacing: 2px;
-                                                Text { text: fx.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text { text: fx.desc; color: Theme.dim; font-size: 11px; }
-                                            }
+                                            Text { text: fx.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                             SwitchBtn {
                                                 on: fx.on;
                                                 y: (parent.height - self.height) / 2;
                                                 clicked => { root.toggle-fx(fx.id); }
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 10px;
+                                        MatteDivider {}
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "打字连击动效"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                ActionBtn {
+                                                    compact: true;
+                                                    label: "测试";
+                                                    y: (parent.height - self.height) / 2;
+                                                    clicked => { root.test-typing-combo(); }
+                                                }
+                                                SwitchBtn {
+                                                    on: root.typing-rhythm-enabled && root.typing-combo-bubble;
+                                                    y: (parent.height - self.height) / 2;
+                                                    clicked => { root.toggle-fx("typingCombo"); }
+                                                }
                                             }
                                         }
                                     }
@@ -498,15 +747,14 @@ export component SettingsWindow inherits Window {
                                     spacing: 10px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "展示台实时预览"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text {
-                                                text: root.preview-action-id == "auto"
-                                                    ? "实时同步顶部展示台，可点下方动作直接演练角色技能与联动效果"
-                                                    : ("正在循环演练 · " + root.preview-action-label);
-                                                color: root.preview-action-id == "auto" ? Theme.dim : Theme.emerald;
-                                                font-size: 11px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "实时预览"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                            if root.preview-action-id != "auto" : Text {
+                                                text: "· " + root.preview-action-label;
+                                                color: Theme.emerald;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
                                             }
                                         }
                                         if root.preview-action-id != "auto" : VerticalLayout {
@@ -519,67 +767,94 @@ export component SettingsWindow inherits Window {
                                         }
                                     }
                                     Rectangle {
-                                        height: root.preview-combo-flame-tier > 0 ? 104px : 76px;
+                                        height: root.preview-stage-h > 90px ? 204px : 78px;
                                         border-radius: 10px;
                                         border-width: 1px;
                                         border-color: Theme.line;
                                         background: Theme.sub;
                                         clip: true;
 
-                                        VerticalLayout {
-                                            padding: 0px;
-                                            spacing: 0px;
-                                            Rectangle {
-                                                height: 76px;
-                                                background: transparent;
-                                                if root.preview-stage-w > 0px : Image {
-                                                    width: min(parent.width - 16px, root.preview-stage-w);
-                                                    height: min(parent.height - 8px, root.preview-stage-h);
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    source: root.preview-stage-img;
-                                                    image-fit: contain;
-                                                }
-                                                if root.preview-stage-w <= 0px : Text {
-                                                    text: "当前未启用任何角色，顶岛保持极简纯信息模式";
-                                                    color: Theme.dim;
-                                                    font-size: 12px;
-                                                    horizontal-alignment: center;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
+                                        if root.preview-stage-w > 0px : Image {
+                                            width: min(parent.width - 16px, root.preview-stage-w);
+                                            height: min(parent.height - 10px, root.preview-stage-h);
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            source: root.preview-stage-img;
+                                            image-fit: contain;
+                                        }
+                                        if root.preview-stage-w <= 0px : Text {
+                                            text: "当前未启用任何角色，顶岛保持极简纯信息模式";
+                                            color: Theme.dim;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
 
-                                            if root.preview-combo-flame-tier > 0 : Rectangle {
-                                                height: 28px;
-                                                min-width: 0px;
-                                                preferred-width: 0px;
+                                        // Frameless Combo Style 2 live HUD preview
+                                        if root.preview-combo-tier > 0 : Rectangle {
+                                            property <color> p-col: root.preview-combo-tier >= 3
+                                                ? #38bdf8
+                                                : (root.preview-combo-tier == 2 ? #f97316 : #10b981);
+                                            x: parent.width - 96px;
+                                            y: (parent.height - 38px) / 2;
+                                            width: 84px;
+                                            height: 38px;
+                                            background: transparent;
+
+                                            Text {
+                                                x: 1px;
+                                                y: 1.5px;
+                                                width: parent.width;
+                                                height: 24px;
+                                                text: root.preview-combo-count + "x";
+                                                color: #00000066;
+                                                font-size: 20px;
+                                                font-weight: 900;
+                                                font-italic: true;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                x: 0px;
+                                                y: 0px;
+                                                width: parent.width;
+                                                height: 24px;
+                                                text: root.preview-combo-count + "x";
+                                                color: parent.p-col;
+                                                font-size: 20px;
+                                                font-weight: 900;
+                                                font-italic: true;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                x: 0px;
+                                                y: 22px;
+                                                width: parent.width;
+                                                height: 11px;
+                                                text: "COMBO";
+                                                color: Theme.muted;
+                                                font-family: "Consolas";
+                                                font-size: 8.5px;
+                                                font-weight: 700;
+                                                horizontal-alignment: right;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle {
+                                                x: parent.width - 52px;
+                                                y: 35px;
+                                                width: 52px;
+                                                height: 2.5px;
+                                                border-radius: 1.5px;
+                                                background: #64748b48;
                                                 clip: true;
-                                                background: root.preview-combo-flame-tier == 3
-                                                    ? #081726
-                                                    : (root.preview-combo-flame-tier == 2 ? #1f0d08 : #1d1209);
-                                                Image {
-                                                    x: 0px;
+                                                Rectangle {
+                                                    x: parent.width - self.width;
                                                     y: 0px;
-                                                    width: parent.width;
                                                     height: parent.height;
-                                                    min-width: 0px;
-                                                    preferred-width: 0px;
-                                                    source: root.preview-combo-flame-img;
-                                                    image-fit: fill;
-                                                }
-                                                HorizontalLayout {
-                                                    padding-left: 14px;
-                                                    padding-right: 14px;
-                                                    alignment: center;
-                                                    Text {
-                                                        text: root.preview-combo-text;
-                                                        color: root.preview-combo-flame-tier == 3
-                                                            ? #e0f2fe
-                                                            : (root.preview-combo-flame-tier == 2 ? #fef08a : #ffedd5);
-                                                        font-size: 12px;
-                                                        font-weight: 700;
-                                                        vertical-alignment: center;
-                                                    }
+                                                    width: parent.width * max(0.0, min(1.0, root.preview-combo-decay));
+                                                    border-radius: 1.5px;
+                                                    background: p-col;
                                                 }
                                             }
                                         }
@@ -594,6 +869,7 @@ export component SettingsWindow inherits Window {
                                             HorizontalLayout {
                                                 spacing: 5px;
                                                 for tgt in [
+                                                    { id: "all", lbl: "通用" },
                                                     { id: "sylphy", lbl: root.guardian-name-sylphy },
                                                     { id: "roxy", lbl: root.guardian-name-roxy },
                                                     { id: "rudeus", lbl: root.guardian-name-rudeus },
@@ -604,10 +880,51 @@ export component SettingsWindow inherits Window {
                                                     active: root.preview-target == tgt.id;
                                                     clicked => { root.preview-target = tgt.id; }
                                                 }
+                                                if root.preview-action-id != "auto" : ActionBtn {
+                                                    compact: true;
+                                                    label: "恢复自动";
+                                                    clicked => { root.set-action-preview("all", "auto"); }
+                                                }
                                             }
                                         }
 
-                                        // Exclusive character signature skills
+                                        // Tab: 通用动作（全员演练，不与人物专属技能堆在一起）
+                                        if root.preview-target == "all" : VerticalLayout {
+                                            spacing: 6px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for act in [
+                                                    { id: "run", lbl: "慢跑" },
+                                                    { id: "sprint", lbl: "冲刺" },
+                                                    { id: "hop", lbl: "跳跃" },
+                                                    { id: "wave", lbl: "挥手" },
+                                                    { id: "dash", lbl: "滑步" },
+                                                    { id: "peek", lbl: "张望" },
+                                                    { id: "sit", lbl: "歇息" },
+                                                ] : ActionBtn {
+                                                    compact: true;
+                                                    label: act.lbl;
+                                                    active: root.preview-action-id == act.id && root.preview-action-target == "all";
+                                                    clicked => { root.set-action-preview("all", act.id); }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+                                                for act in [
+                                                    { id: "typing_burst", lbl: "打字连击动效" },
+                                                    { id: "hydrate", lbl: "久坐喝水提醒" },
+                                                ] : ActionBtn {
+                                                    compact: true;
+                                                    label: act.lbl;
+                                                    active: root.preview-action-id == act.id && root.preview-action-target == "all";
+                                                    clicked => { root.set-action-preview("all", act.id); }
+                                                }
+                                            }
+                                        }
+
+                                        // Exclusive character signature skills (1 crisp row per character!)
                                         if root.preview-target == "sylphy" : HorizontalLayout {
                                             spacing: 6px;
                                             alignment: start;
@@ -671,45 +988,6 @@ export component SettingsWindow inherits Window {
                                                 clicked => { root.set-action-preview("eris", act.id); }
                                             }
                                         }
-
-                                        // Shared universal & interactive actions scoped to the selected character
-                                        VerticalLayout {
-                                            spacing: 6px;
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                alignment: start;
-                                                for act in [
-                                                    { id: "run", lbl: "日常慢跑" },
-                                                    { id: "sprint", lbl: "冲刺加速" },
-                                                    { id: "hop", lbl: "开心跳跃" },
-                                                    { id: "wave", lbl: "挥手招呼" },
-                                                    { id: "dash", lbl: "滑步冲刺" },
-                                                    { id: "peek", lbl: "探头张望" },
-                                                    { id: "sit", lbl: "坐下歇息" },
-                                                ] : ActionBtn {
-                                                    compact: true;
-                                                    label: act.lbl;
-                                                    active: root.preview-action-id == act.id && root.preview-action-target == root.preview-target;
-                                                    clicked => { root.set-action-preview(root.preview-target, act.id); }
-                                                }
-                                            }
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                alignment: start;
-                                                for act in [
-                                                    { id: "typing_burst", lbl: "打字连击火焰" },
-                                                    { id: "hydrate", lbl: "久坐喝水提醒" },
-                                                    { id: "auto", lbl: "恢复自动巡演" },
-                                                ] : ActionBtn {
-                                                    compact: true;
-                                                    label: act.lbl;
-                                                    active: act.id == "auto"
-                                                        ? root.preview-action-id == "auto"
-                                                        : (root.preview-action-id == act.id && root.preview-action-target == root.preview-target);
-                                                    clicked => { root.set-action-preview(root.preview-target, act.id); }
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -726,11 +1004,7 @@ export component SettingsWindow inherits Window {
 
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "内置示例角色包"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text { text: "可隐藏角色或自定义显示名称"; color: Theme.dim; font-size: 11px; }
-                                        }
+                                        Text { text: "内置角色包"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                         SwitchBtn {
                                             on: root.show-builtin-chars;
                                             y: (parent.height - self.height) / 2;
@@ -836,11 +1110,7 @@ export component SettingsWindow inherits Window {
 
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "桌面贴片与默认守卫"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text { text: "开启后新贴片自动派出默认守卫趴在顶部，左键摸头，悬停可切换姿态或换人"; color: Theme.dim; font-size: 11px; }
-                                        }
+                                        Text { text: "桌面贴片守卫"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                         SwitchBtn {
                                             on: root.sticky-guardian;
                                             y: (parent.height - self.height) / 2;
@@ -875,11 +1145,7 @@ export component SettingsWindow inherits Window {
 
                                     if root.sticky-guardian : HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "默认守卫姿态"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                            Text { text: "新贴片生成时默认使用的动作，切换后同步应用到当前桌面贴片"; color: Theme.dim; font-size: 11px; }
-                                        }
+                                        Text { text: "默认守卫姿态"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                         VerticalLayout {
                                             alignment: center;
                                             HorizontalLayout {
@@ -912,11 +1178,7 @@ export component SettingsWindow inherits Window {
                                     spacing: 12px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: root.custom-roster.length > 0 ? ("自定义角色包 · " + root.custom-roster.length + " 个") : "自定义角色包"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text { text: "支持透明 PNG 骨骼、序列帧及 GIF / WebP，支持配置 sword / mage 流派"; color: Theme.dim; font-size: 11px; }
-                                        }
+                                        Text { text: root.custom-roster.length > 0 ? ("自定义角色包 · " + root.custom-roster.length + " 个") : "自定义角色包"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                         HorizontalLayout {
                                             spacing: 6px;
                                             ActionBtn { compact: true; label: "角色目录"; clicked => { root.open-characters-dir(); } }
@@ -1069,7 +1331,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
-                        // ==================== SECTION 2: 顶岛展示项 ====================
+                        // ==================== SECTION 2: 展示项 ====================
                         if root.section == 2 : VerticalLayout {
                             spacing: 16px;
                             max-width: 780px;
@@ -1082,31 +1344,43 @@ export component SettingsWindow inherits Window {
                                 VerticalLayout {
                                     padding: 18px;
                                     spacing: 10px;
-                                    Text { text: "顶岛收起态展示内容"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                    Text { text: "收起态展示项"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
                                     HorizontalLayout {
                                         spacing: 10px;
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "当前时间"; hint: "HH:mm"; on: root.w-clock; clicked => { root.toggle-pill-widget("clock"); } }
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "日期与周几"; hint: "11/29 周日"; on: root.w-date; clicked => { root.toggle-pill-widget("date"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "当前时间"; on: root.w-clock; clicked => { root.toggle-pill-widget("clock"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "日期与周几"; on: root.w-date; clicked => { root.toggle-pill-widget("date"); } }
                                     }
                                     HorizontalLayout {
                                         spacing: 10px;
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "显示秒数"; hint: "配合当前时间"; on: root.w-seconds; clicked => { root.toggle-pill-widget("seconds"); } }
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "CPU 占用"; hint: "实时百分比"; on: root.w-cpu; clicked => { root.toggle-pill-widget("cpu"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "显示秒数"; on: root.w-seconds; clicked => { root.toggle-pill-widget("seconds"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "CPU 占用"; on: root.w-cpu; clicked => { root.toggle-pill-widget("cpu"); } }
                                     }
                                     HorizontalLayout {
                                         spacing: 10px;
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "内存占用"; hint: "系统物理内存"; on: root.w-ram; clicked => { root.toggle-pill-widget("ram"); } }
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "实时网速"; hint: "当前下行速率"; on: root.w-net; clicked => { root.toggle-pill-widget("net"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "内存占用"; on: root.w-ram; clicked => { root.toggle-pill-widget("ram"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "实时网速"; on: root.w-net; clicked => { root.toggle-pill-widget("net"); } }
                                     }
                                     HorizontalLayout {
                                         spacing: 10px;
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "接口捕获"; hint: "捕获条数直达检索"; on: root.w-captures; clicked => { root.toggle-pill-widget("captures"); } }
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "暂存文件"; hint: "已拖入文件计数"; on: root.w-files; clicked => { root.toggle-pill-widget("files"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "接口捕获"; on: root.w-captures; clicked => { root.toggle-pill-widget("captures"); } }
+                                        WidgetToggleCard { horizontal-stretch: 1; label: "暂存文件"; on: root.w-files; clicked => { root.toggle-pill-widget("files"); } }
                                     }
                                     HorizontalLayout {
                                         spacing: 10px;
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "最新剪贴"; hint: "点击快速再次复制"; on: root.w-latest-clip; clicked => { root.toggle-pill-widget("latestClip"); } }
-                                        WidgetToggleCard { horizontal-stretch: 1; label: "便签 / 短句"; hint: "自定义短句或便签首行"; on: root.w-note-line; clicked => { root.toggle-pill-widget("noteLine"); } }
+                                        WidgetToggleCard {
+                                            horizontal-stretch: 1;
+                                            label: "最近复制";
+                                            badge: root.dock-edge != "top" ? "仅横岛" : "";
+                                            on: root.w-latest-clip;
+                                            clicked => { root.toggle-pill-widget("latestClip"); }
+                                        }
+                                        WidgetToggleCard {
+                                            horizontal-stretch: 1;
+                                            label: "便签 / 短句";
+                                            badge: root.dock-edge != "top" ? "仅横岛" : "";
+                                            on: root.w-note-line;
+                                            clicked => { root.toggle-pill-widget("noteLine"); }
+                                        }
                                     }
                                 }
                             }
@@ -1121,10 +1395,20 @@ export component SettingsWindow inherits Window {
                                     spacing: 10px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "顶岛自定义短句"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text { text: "开启「便签 / 短句」后显示在顶岛右侧；留空将自动显示随手便签第一行"; color: Theme.dim; font-size: 11px; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "自定义短句"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                            if root.dock-edge != "top" : Rectangle {
+                                                height: 18px;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 4px;
+                                                background: Theme.sub;
+                                                HorizontalLayout {
+                                                    padding-left: 6px;
+                                                    padding-right: 6px;
+                                                    Text { text: "仅横岛"; color: Theme.dim; font-size: 9.5px; vertical-alignment: center; }
+                                                }
+                                            }
                                         }
                                         SwitchBtn { on: root.w-note-line; clicked => { root.toggle-pill-widget("noteLine"); } }
                                     }
@@ -1153,11 +1437,7 @@ export component SettingsWindow inherits Window {
                                     spacing: 12px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "顶岛提醒通知"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text { text: "收起态时从顶岛底部无割裂滑出轻提示，鼠标悬停自动暂停倒计时"; color: Theme.dim; font-size: 11px; }
-                                        }
+                                        Text { text: "提醒通知"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                         VerticalLayout {
                                             alignment: center;
                                             ActionBtn {
@@ -1169,19 +1449,15 @@ export component SettingsWindow inherits Window {
                                     }
 
                                     for nf in [
-                                        { id: "json", lbl: "Postman / HTTP 大 JSON 捕获提醒", desc: "捕获接口响应后显示大小与路径，点击直达检索树", on: root.n-json-capture },
-                                        { id: "clip", lbl: "剪贴板收入轻提醒", desc: "复制文本或较大 JSON 时在顶岛给出轻量反馈", on: root.n-clip-capture },
-                                        { id: "stash", lbl: "文件拖入暂存提醒", desc: "拖入文件后提示数量并支持一键跳转暂存台", on: root.n-stash-drop },
+                                        { id: "json", lbl: "HTTP 接口 JSON 捕获提醒", on: root.n-json-capture },
+                                        { id: "clip", lbl: "剪贴板收入轻提醒", on: root.n-clip-capture },
+                                        { id: "stash", lbl: "文件拖入暂存提醒", on: root.n-stash-drop },
                                     ] : VerticalLayout {
                                         spacing: 10px;
                                         MatteDivider {}
                                         HorizontalLayout {
                                             alignment: space-between;
-                                            VerticalLayout {
-                                                spacing: 2px;
-                                                Text { text: nf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text { text: nf.desc; color: Theme.dim; font-size: 11px; }
-                                            }
+                                            Text { text: nf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                             SwitchBtn { on: nf.on; clicked => { root.toggle-notify(nf.id); } }
                                         }
                                     }
@@ -1204,21 +1480,14 @@ export component SettingsWindow inherits Window {
                                         spacing: 8px;
                                         HorizontalLayout {
                                             alignment: space-between;
-                                            VerticalLayout {
-                                                spacing: 2px;
-                                                Text {
-                                                    text: root.n-duration-secs == 0
-                                                        ? "自动消失时长 · 手动关闭"
-                                                        : ("自动消失时长 · " + root.n-duration-secs + " 秒");
-                                                    color: Theme.text;
-                                                    font-size: 12.5px;
-                                                    font-weight: 500;
-                                                }
-                                                Text {
-                                                    text: "支持 1 ~ 60 秒自定义，设为 0 秒或选「手动关闭」则一直停留至手动关闭";
-                                                    color: Theme.dim;
-                                                    font-size: 11px;
-                                                }
+                                            Text {
+                                                text: root.n-duration-secs == 0
+                                                    ? "自动消失 · 手动关闭"
+                                                    : ("自动消失 · " + root.n-duration-secs + " 秒");
+                                                color: Theme.text;
+                                                font-size: 12.5px;
+                                                font-weight: 500;
+                                                vertical-alignment: center;
                                             }
                                             VerticalLayout {
                                                 alignment: center;
@@ -1280,19 +1549,26 @@ export component SettingsWindow inherits Window {
                                         alignment: space-between;
                                         VerticalLayout {
                                             spacing: 2px;
-                                            Text { text: "打字连击节拍联动"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text {
-                                                text: root.typing-stats-text != ""
-                                                    ? root.typing-stats-text
-                                                    : "仅统计非阻塞敲击频次，绝不读取或记录任何按键内容";
+                                            Text { text: "打字连击动效"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                                            if root.typing-rhythm-enabled && root.typing-stats-text != "" : Text {
+                                                text: root.typing-stats-text;
                                                 color: Theme.dim;
                                                 font-size: 11px;
                                             }
                                         }
-                                        SwitchBtn {
-                                            on: root.typing-rhythm-enabled;
-                                            y: (parent.height - self.height) / 2;
-                                            clicked => { root.toggle-notify("typingRhythm"); }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            ActionBtn {
+                                                compact: true;
+                                                label: "测试";
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.test-typing-combo(); }
+                                            }
+                                            SwitchBtn {
+                                                on: root.typing-rhythm-enabled;
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.toggle-notify("typingRhythm"); }
+                                            }
                                         }
                                     }
 
@@ -1301,11 +1577,7 @@ export component SettingsWindow inherits Window {
                                         MatteDivider {}
                                         HorizontalLayout {
                                             alignment: space-between;
-                                            VerticalLayout {
-                                                spacing: 2px;
-                                                Text { text: "连击里程碑轻气泡"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text { text: "连续高速输入破 30 / 60 / 100 连击时触发角色招式并飘出鼓励气泡"; color: Theme.dim; font-size: 11px; }
-                                            }
+                                            Text { text: "显示连击数字 HUD"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                             SwitchBtn {
                                                 on: root.typing-combo-bubble;
                                                 clicked => { root.toggle-notify("typingComboBubble"); }
@@ -1320,10 +1592,8 @@ export component SettingsWindow inherits Window {
                                         VerticalLayout {
                                             spacing: 2px;
                                             Text { text: "久坐喝水提醒"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text {
-                                                text: root.hydrate-status-text != ""
-                                                    ? root.hydrate-status-text
-                                                    : "离开键鼠超时自动重置，全屏游戏与番茄钟专注期间自动免打扰";
+                                            if root.hydrate-reminder-enabled && root.hydrate-status-text != "" : Text {
+                                                text: root.hydrate-status-text;
                                                 color: Theme.dim;
                                                 font-size: 11px;
                                             }
@@ -1391,11 +1661,7 @@ export component SettingsWindow inherits Window {
                                         MatteDivider {}
                                         HorizontalLayout {
                                             alignment: space-between;
-                                            VerticalLayout {
-                                                spacing: 2px;
-                                                Text { text: "离开自动重置时长"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text { text: "离开键鼠超过该时长判定已起身休息，久坐计时自动清零"; color: Theme.dim; font-size: 11px; }
-                                            }
+                                            Text { text: "离开自动重置时长"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                             VerticalLayout {
                                                 alignment: center;
                                                 HorizontalLayout {
@@ -1427,21 +1693,18 @@ export component SettingsWindow inherits Window {
                                 VerticalLayout {
                                     padding: 18px;
                                     spacing: 12px;
-                                    VerticalLayout {
-                                        spacing: 2px;
-                                        Text { text: "快捷键与系统行为"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                        Text { text: "按住顶岛空白处可左右拖动位置"; color: Theme.dim; font-size: 11px; }
-                                    }
+                                    Text { text: "快捷键与系统行为"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
 
                                     MatteDivider {}
                                     HorizontalLayout {
                                         alignment: space-between;
                                         VerticalLayout {
+                                            alignment: center;
                                             spacing: 2px;
                                             Text { text: "全局唤出热键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                            Text {
-                                                text: root.recording-hotkey ? "请按下组合键，按 Esc 取消" : "任意应用中一键展开或收起工作台";
-                                                color: root.recording-hotkey ? Theme.emerald : Theme.dim;
+                                            if root.recording-hotkey : Text {
+                                                text: "请按下组合键，按 Esc 取消";
+                                                color: Theme.emerald;
                                                 font-size: 11px;
                                             }
                                         }
@@ -1465,11 +1728,7 @@ export component SettingsWindow inherits Window {
                                     MatteDivider {}
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "队列粘贴快捷键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                            Text { text: "用专属热键把选中内容加入待粘队列，普通 Ctrl + C 不会入队"; color: Theme.dim; font-size: 11px; }
-                                        }
+                                        Text { text: "队列粘贴快捷键"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                         HorizontalLayout {
                                             spacing: 8px;
                                             if root.queue-count > 0 : ActionBtn {
@@ -1493,11 +1752,12 @@ export component SettingsWindow inherits Window {
                                         HorizontalLayout {
                                             alignment: space-between;
                                             VerticalLayout {
+                                                alignment: center;
                                                 spacing: 2px;
                                                 Text { text: "复制并入队热键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text {
-                                                    text: root.recording-queue-copy-hotkey ? "请按下组合键，按 Esc 取消" : "任意软件选中内容后按下，复制并按顺序加入待粘队列";
-                                                    color: root.recording-queue-copy-hotkey ? Theme.emerald : Theme.dim;
+                                                if root.recording-queue-copy-hotkey : Text {
+                                                    text: "请按下组合键，按 Esc 取消";
+                                                    color: Theme.emerald;
                                                     font-size: 11px;
                                                 }
                                             }
@@ -1522,11 +1782,12 @@ export component SettingsWindow inherits Window {
                                         HorizontalLayout {
                                             alignment: space-between;
                                             VerticalLayout {
+                                                alignment: center;
                                                 spacing: 2px;
                                                 Text { text: "逐条粘贴热键"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text {
-                                                    text: root.recording-queue-hotkey ? "请按下组合键，按 Esc 取消" : "任意输入框按下后按入队顺序逐条粘出，粘完自动清空";
-                                                    color: root.recording-queue-hotkey ? Theme.emerald : Theme.dim;
+                                                if root.recording-queue-hotkey : Text {
+                                                    text: "请按下组合键，按 Esc 取消";
+                                                    color: Theme.emerald;
                                                     font-size: 11px;
                                                 }
                                             }
@@ -1549,18 +1810,14 @@ export component SettingsWindow inherits Window {
                                     }
 
                                     for sf in [
-                                        { id: "hoverExpand", lbl: "鼠标悬停自动展开", desc: "光标停在顶岛片刻自动展开", on: root.hover-expand },
-                                        { id: "autoCollapse", lbl: "移出自动收起", desc: "移出面板或点击外部时自动收起", on: root.auto-collapse },
+                                        { id: "hoverExpand", lbl: "鼠标悬停自动展开", on: root.hover-expand },
+                                        { id: "autoCollapse", lbl: "移出自动收起", on: root.auto-collapse },
                                     ] : VerticalLayout {
                                         spacing: 10px;
                                         MatteDivider {}
                                         HorizontalLayout {
                                             alignment: space-between;
-                                            VerticalLayout {
-                                                spacing: 2px;
-                                                Text { text: sf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text { text: sf.desc; color: Theme.dim; font-size: 11px; }
-                                            }
+                                            Text { text: sf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                             SwitchBtn { on: sf.on; clicked => { root.toggle-system-flag(sf.id); } }
                                         }
                                     }
@@ -1606,21 +1863,17 @@ export component SettingsWindow inherits Window {
                                     }
 
                                     for sf in [
-                                        { id: "singleClickPaste", lbl: "剪贴板单击直接粘贴", desc: "悬停实时预览，单击或回车直接粘贴", on: root.single-click-paste },
-                                        { id: "startup", lbl: "开机自启动", desc: "登录 Windows 后自动驻留屏幕顶边", on: root.launch-at-startup },
-                                        { id: "fullscreen", lbl: "全屏游戏 / 视频自动隐身", desc: "检测到独占全屏应用时自动隐藏顶岛", on: root.hide-on-fullscreen },
-                                        { id: "cpuSpeed", lbl: "CPU 负载联动加速跑动", desc: "系统负载升高时展示台角色步频同步加快", on: root.cpu-reactive-speed },
-                                        { id: "pauseClip", lbl: "剪贴板自动监听", desc: "自动记录新复制的内容，关闭后暂停记录，已有历史不受影响", on: !root.capture-paused },
+                                        { id: "singleClickPaste", lbl: "剪贴板单击直接粘贴", on: root.single-click-paste },
+                                        { id: "startup", lbl: "开机自启动", on: root.launch-at-startup },
+                                        { id: "fullscreen", lbl: "全屏游戏 / 视频自动隐身", on: root.hide-on-fullscreen },
+                                        { id: "cpuSpeed", lbl: "CPU 负载联动加速", on: root.cpu-reactive-speed },
+                                        { id: "pauseClip", lbl: "剪贴板自动监听", on: !root.capture-paused },
                                     ] : VerticalLayout {
                                         spacing: 10px;
                                         MatteDivider {}
                                         HorizontalLayout {
                                             alignment: space-between;
-                                            VerticalLayout {
-                                                spacing: 2px;
-                                                Text { text: sf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; }
-                                                Text { text: sf.desc; color: Theme.dim; font-size: 11px; }
-                                            }
+                                            Text { text: sf.lbl; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
                                             SwitchBtn { on: sf.on; clicked => { root.toggle-system-flag(sf.id); } }
                                         }
                                     }
@@ -1690,11 +1943,7 @@ export component SettingsWindow inherits Window {
                                     spacing: 12px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            Text { text: "HTTP 接口 JSON 自动捕获代理"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
-                                            Text { text: "免证书直通代理，在 Postman 设置 HTTP 代理后即可自动捕获超大 JSON 响应"; color: Theme.dim; font-size: 11px; }
-                                        }
+                                        Text { text: "HTTP 接口 JSON 捕获代理"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
                                         SwitchBtn { on: root.proxy-enabled; clicked => { root.toggle-system-flag("proxy"); } }
                                     }
 

@@ -30,22 +30,26 @@ pub fn make_preview(text: &str) -> String {
 pub fn classify_text(text: &str) -> (ClipKind, String) {
     let trimmed = text.trim();
 
-    // 1. JSON object / array (supports huge Postman responses up to 16 MB, including lenient null/numeric keys)
-    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+    // 1. JSON / JSONC object or array (supports huge Postman/Apifox responses up to 16 MB,
+    // including `//` / `/* */` comments, trailing commas, `{{var}}` placeholders, and lenient keys)
+    if crate::json_engine::looks_like_json_container(trimmed)
         && trimmed.len() <= 16_000_000
         && crate::json_engine::validate_json_lenient(trimmed)
     {
+        let first_delim = trimmed
+            .bytes()
+            .find(|&b| b == b'{' || b == b'[')
+            .unwrap_or(b'{');
         let label = if trimmed.len() >= 1024 * 1024 {
             format!(
                 "JSON {} · {:.1} MB",
-                if trimmed.starts_with('[') { "数组" } else { "对象" },
+                if first_delim == b'[' { "数组" } else { "对象" },
                 trimmed.len() as f64 / (1024.0 * 1024.0)
             )
         } else if trimmed.len() >= 10_240 {
             format!(
                 "JSON {} · {} KB",
-                if trimmed.starts_with('[') { "数组" } else { "对象" },
+                if first_delim == b'[' { "数组" } else { "对象" },
                 trimmed.len() / 1024
             )
         } else {
@@ -119,6 +123,10 @@ mod tests {
     #[test]
     fn classifies_json_url_command_and_text() {
         assert_eq!(classify_text(r#"{"a":1}"#).0, ClipKind::Json);
+        assert_eq!(
+            classify_text("{\n  \"uid\": 1,\n  // \"limit\": 12,\n  \"ok\": true,\n}").0,
+            ClipKind::Json
+        );
         assert_eq!(classify_text("https://tauri.app/v2").0, ClipKind::Url);
         assert_eq!(classify_text("cargo test --workspace").0, ClipKind::Command);
         assert_eq!(classify_text("普通中文记录").0, ClipKind::Text);
