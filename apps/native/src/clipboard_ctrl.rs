@@ -96,7 +96,7 @@ pub(crate) fn copy_and_enqueue_selection(st: &mut AppCore, island: &IslandWindow
                         return;
                     }
                 }
-                let _ = tx.send(AppMsg::QueuePasted("未能读取剪贴板内容".into()));
+                let _ = tx.send(AppMsg::QueuePasted("未能读取粘贴板内容".into()));
             }
             Ok(false) => {
                 let _ = tx.send(AppMsg::QueuePasted("请先选中内容再入队".into()));
@@ -418,11 +418,11 @@ pub(crate) fn paste_or_copy_clip_bg(
         return e;
     }
     if copy_only {
-        "已复制到剪贴板".into()
+        "已复制到粘贴板".into()
     } else {
         paste_tracker
             .paste_into_last_target()
-            .unwrap_or_else(|_| "已复制到剪贴板".into())
+            .unwrap_or_else(|_| "已复制到粘贴板".into())
     }
 }
 

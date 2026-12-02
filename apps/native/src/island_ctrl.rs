@@ -14,23 +14,32 @@ use crate::json_ctrl::{
     push_captures_to_island, rebuild_json_tree_model, reset_json_inspector_view, select_json_node,
     spawn_json_parse,
 };
+use crate::msg_ctrl::{
+    accent_hex_to_slint_color, clear_all_unread, clear_app_badge_only, clear_app_unread,
+    clear_recent_messages, delete_recent_message, focus_message_app, handle_incoming_message,
+    on_foreground_app_changed,
+};
 use crate::outer_fx::palette_slint_colors;
 use crate::settings_ctrl::{open_or_focus_settings, sync_health_and_rhythm_stats};
 use crate::state::{
     extract_hwnd, format_compact_size, format_net_speed, format_pomo_time, resolved_is_dark,
     AppCore, AppMsg, DockTransitionStage, DockTransitionState, DrawerNotice, QueueEntry,
+    TearOffPayload,
 };
-use crate::sticky_mgr::save_stickies_to_disk;
-use crate::{IslandWindow, JsonSearchRow, Theme};
+use crate::sticky_mgr::{pin_file_to_desktop_at, save_stickies_to_disk};
+use crate::{IslandWindow, JsonSearchRow, Theme, UnreadAppBadge};
 
 use chrono::{Datelike, Local, Timelike};
 use ledge_core::{
-    convert_timestamp, format_json, inspect_smart_clip, now_timestamp, resolve_app_dock_action,
-    AppRuleAction, ClipKind, DockEdge, QuickCommand,
+    classify_toast_against_sources, convert_timestamp, format_json, inspect_smart_clip,
+    now_timestamp, resolve_app_dock_action, AppRuleAction, ClipKind, DockEdge, IncomingMessage,
+    QuickCommand,
 };
+use ledge_win32::files::SmartFileDragOutcome;
 use ledge_win32::monitor::SysMonitor;
+use ledge_win32::notifications::WinNotificationWatcher;
 use slint::winit_030::WinitWindowAccessor;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -235,6 +244,9 @@ pub(crate) fn step_dock_transition(st: &mut AppCore, island: &IslandWindow, now:
                         ledge_win32::window::set_window_visible(st.island_hwnd, false);
                     }
                     ledge_win32::window::set_window_cloaked(st.island_hwnd, false);
+                    if !st.island_hidden {
+                        ledge_win32::window::ensure_window_topmost(st.island_hwnd);
+                    }
                 }
             } else {
                 island.window().request_redraw();
@@ -350,6 +362,7 @@ pub(crate) fn ensure_island_win32_ready(st: &mut AppCore, island: &IslandWindow)
                 let mut last_sent_fg: Option<ledge_win32::window::ForegroundAppState> = None;
                 let mut last_sent_fs = false;
                 let mut monitor = SysMonitor::new();
+                let mut notif_watcher = WinNotificationWatcher::new();
                 let mut tick = 0u64;
 
                 loop {
@@ -413,6 +426,71 @@ pub(crate) fn ensure_island_win32_ready(st: &mut AppCore, island: &IslandWindow)
                         }
                     }
 
+                    // Zero-CPU-when-idle Windows Toast notification poll (~350ms) + self-drawn IM popup fallback (~700ms)
+                    if tick % 11 == 0 {
+                        let (m_on, m_other, m_sources) = bg_flags
+                            .lock()
+                            .map(|f| (f.msg_enabled, f.msg_other, f.msg_sources.clone()))
+                            .unwrap_or_else(|_| (false, false, Vec::new()));
+                        if m_on {
+                            let m_sources = notif_watcher.enrich_sources(&m_sources);
+                            for toast in notif_watcher.poll_toasts() {
+                                if let Some(matched) = classify_toast_against_sources(
+                                    &toast.primary_id,
+                                    &toast.header_title,
+                                    &m_sources,
+                                    m_other,
+                                ) {
+                                    notif_watcher.note_toast_seen(&matched.app_id);
+                                    let _ = bg_tx.send(AppMsg::MessageReceived(IncomingMessage {
+                                        id: format!("toast-{}", toast.order_id),
+                                        app_kind: matched.app_kind,
+                                        app_id: matched.app_id,
+                                        app_name: matched.app_name,
+                                        process_hints: matched.process_hints,
+                                        accent_hex: matched.accent_hex,
+                                        sender: toast.sender,
+                                        body: toast.body,
+                                        is_vip: false,
+                                        merged_count: 1,
+                                        received_at: toast.arrival_unix_secs,
+                                        is_fallback_flash: false,
+                                    }));
+                                }
+                            }
+                            if !m_sources.is_empty() {
+                                for alert in notif_watcher.poll_self_drawn_popups(&m_sources) {
+                                    let _ = bg_tx.send(AppMsg::MessageReceived(IncomingMessage {
+                                        id: format!(
+                                            "popup-{}-{}",
+                                            alert.app_id,
+                                            chrono::Utc::now().timestamp_millis()
+                                        ),
+                                        app_kind: alert.app_kind,
+                                        app_id: alert.app_id,
+                                        app_name: alert.app_name,
+                                        process_hints: alert.process_hints,
+                                        accent_hex: alert.accent_hex,
+                                        sender: if alert.sender.is_empty() {
+                                            "新消息".into()
+                                        } else {
+                                            alert.sender
+                                        },
+                                        body: if alert.body.is_empty() {
+                                            "点击打开查看".into()
+                                        } else {
+                                            alert.body
+                                        },
+                                        is_vip: false,
+                                        merged_count: 1,
+                                        received_at: chrono::Utc::now().timestamp(),
+                                        is_fallback_flash: alert.is_fallback_flash,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+
                     std::thread::sleep(Duration::from_millis(32));
                 }
             });
@@ -463,8 +541,8 @@ pub(crate) fn apply_theme_and_settings_to_island(st: &mut AppCore, island: &Isla
     update_pill_widgets(st, island);
 }
 
-pub(crate) fn update_pill_widgets(st: &AppCore, island: &IslandWindow) {
-    let pw = &st.settings.pill_widgets;
+pub(crate) fn update_pill_widgets(st: &mut AppCore, island: &IslandWindow) {
+    let pw = st.settings.pill_widgets.clone();
     let cpu = if pw.cpu {
         format!("CPU {}%", st.sys_stats.cpu_pct.round() as i32)
     } else {
@@ -475,13 +553,96 @@ pub(crate) fn update_pill_widgets(st: &AppCore, island: &IslandWindow) {
     } else {
         String::new()
     };
-    let net = if pw.net {
-        format!("↓{}", format_net_speed(st.sys_stats.down_bps))
+    let (net, net_up, net_down) = if pw.net {
+        let up = format!("↑{}", format_net_speed(st.sys_stats.up_bps));
+        let down = format!("↓{}", format_net_speed(st.sys_stats.down_bps));
+        (format!("{} {}", up, down), up, down)
     } else {
-        String::new()
+        (String::new(), String::new(), String::new())
     };
     let cap_cnt = if pw.captures { st.captures.len() as i32 } else { 0 };
     let file_cnt = if pw.files { st.stash_files.len() as i32 } else { 0 };
+
+    let mut msg_badges: Vec<UnreadAppBadge> = Vec::new();
+    let mut msg_cnt: i32 = 0;
+    if pw.messages && st.settings.messaging.enabled {
+        let mut counts: std::collections::HashMap<String, usize> = st.unread_by_app.clone();
+        for m in &st.parked_messages {
+            let aid = m.resolved_app_id().to_string();
+            let parked_n = st
+                .parked_messages
+                .iter()
+                .filter(|x| x.resolved_app_id() == aid)
+                .count();
+            let entry = counts.entry(aid).or_insert(0);
+            if parked_n > *entry {
+                *entry = parked_n;
+            }
+        }
+
+        let resolved_sources = st.settings.messaging.resolved_sources();
+        let mut seen = std::collections::HashSet::new();
+        for src in &resolved_sources {
+            let c = counts.get(&src.id).copied().unwrap_or(0);
+            if c > 0 {
+                seen.insert(src.id.clone());
+                let accent = src.effective_accent_hex();
+                let (icon, has_icon) =
+                    st.chibi
+                        .source_icon_slint_image(&src.id, &src.process_hints, accent);
+                msg_badges.push(UnreadAppBadge {
+                    app_id: src.id.clone().into(),
+                    app_name: src.name.clone().into(),
+                    count: c as i32,
+                    icon,
+                    has_icon,
+                    accent_color: accent_hex_to_slint_color(accent),
+                });
+                msg_cnt += c as i32;
+            }
+        }
+
+        // Dynamic catch-all apps (e.g. watch_other_apps)
+        let mut extra_ids: Vec<String> = counts
+            .iter()
+            .filter(|(k, v)| **v > 0 && !seen.contains(*k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        extra_ids.sort();
+        for aid in extra_ids {
+            let c = counts.get(&aid).copied().unwrap_or(0);
+            if c == 0 {
+                continue;
+            }
+            let sample = st
+                .recent_messages
+                .iter()
+                .chain(st.parked_messages.iter())
+                .find(|m| m.resolved_app_id() == aid)
+                .cloned();
+            let (app_name, hints, accent) = if let Some(m) = sample {
+                let acc = if m.accent_hex.is_empty() {
+                    "#0ea5e9".to_string()
+                } else {
+                    m.accent_hex
+                };
+                (m.app_name, m.process_hints, acc)
+            } else {
+                ("其他".to_string(), Vec::new(), "#0ea5e9".to_string())
+            };
+            let (icon, has_icon) = st.chibi.source_icon_slint_image(&aid, &hints, &accent);
+            msg_badges.push(UnreadAppBadge {
+                app_id: aid.into(),
+                app_name: app_name.into(),
+                count: c as i32,
+                icon,
+                has_icon,
+                accent_color: accent_hex_to_slint_color(&accent),
+            });
+            msg_cnt += c as i32;
+        }
+    }
+
     let latest_clip = if pw.latest_clip {
         st.clips.first().map(|c| c.title.clone()).unwrap_or_default()
     } else {
@@ -506,8 +667,12 @@ pub(crate) fn update_pill_widgets(st: &AppCore, island: &IslandWindow) {
     island.set_cpu_text(cpu.clone().into());
     island.set_ram_text(ram.clone().into());
     island.set_net_text(net.clone().into());
+    island.set_side_net_up_text(net_up.into());
+    island.set_side_net_down_text(net_down.into());
     island.set_captures_badge_count(cap_cnt);
     island.set_files_badge_count(file_cnt);
+    island.set_msg_unread_badges(ModelRc::new(VecModel::from(msg_badges)));
+    island.set_messages_badge_count(msg_cnt);
     island.set_latest_clip_badge(latest_clip.clone().into());
     island.set_note_banner_text(note_line.clone().into());
 
@@ -518,6 +683,7 @@ pub(crate) fn update_pill_widgets(st: &AppCore, island: &IslandWindow) {
         || !net.is_empty()
         || cap_cnt > 0
         || file_cnt > 0
+        || msg_cnt > 0
         || !latest_clip.is_empty()
         || !note_line.is_empty()
         || clock_nonempty;
@@ -604,7 +770,7 @@ fn derive_side_bubble(msg: &str) -> (&'static str, String, String, String) {
         return ("sky", "+1".into(), format!("队列 {}", num), "已入队".into());
     }
     if m.contains("队列已全部粘完") {
-        return ("emerald", "✓".into(), "已粘完".into(), "队列空".into());
+        return ("emerald", "OK".into(), "已粘完".into(), "队列空".into());
     }
     if let Some((_, tail)) = m.split_once(" · 剩 ") {
         let num = tail
@@ -626,7 +792,7 @@ fn derive_side_bubble(msg: &str) -> (&'static str, String, String, String) {
     if m.contains("请先选中内容再入队") {
         return ("amber", "入队".into(), "未选中".into(), String::new());
     }
-    if m.contains("未能读取剪贴板") {
+    if m.contains("未能读取粘贴板") {
         return ("amber", "入队".into(), "读取失败".into(), String::new());
     }
     if m.contains("补充水分完成") {
@@ -654,7 +820,19 @@ fn derive_side_bubble(msg: &str) -> (&'static str, String, String, String) {
         return ("rose", "♥".into(), "干劲满满".into(), String::new());
     }
     if m.starts_with("已复制") {
-        return ("emerald", "✓".into(), "已复制".into(), String::new());
+        return ("emerald", "OK".into(), "已复制".into(), String::new());
+    }
+    if m.contains("已填入") {
+        return ("sky", "回信".into(), "已填入".into(), "回车发送".into());
+    }
+    if m.contains("已贴到桌面") {
+        return ("emerald", "贴片".into(), "已贴桌面".into(), String::new());
+    }
+    if m.contains("后再提醒你") {
+        return ("amber", "提醒".into(), "已延后".into(), "10分钟后".into());
+    }
+    if m.contains("未找到运行中") {
+        return ("amber", "消息".into(), "未运行".into(), String::new());
     }
     let short: String = m.chars().take(4).collect();
     ("sky", "提示".into(), short, String::new())
@@ -733,7 +911,7 @@ fn split_side_drawer_fields(kind: &str, label: &str, action_label: &str) -> (Str
         "smart-url" => ("URL".into(), "已解码".into(), if act.is_empty() { "复制".into() } else { act }),
         "clip" => {
             if label.starts_with("测试") {
-                return ("✓".into(), "测试通知".into(), String::new());
+                return ("测试".into(), "测试通知".into(), String::new());
             }
             if label.contains("图片") {
                 return ("图片".into(), "已收入".into(), String::new());
@@ -783,6 +961,34 @@ pub(crate) fn show_drawer_full(
     island.set_drawer_has_timer(dur_ms > 0.0);
     island.set_drawer_progress(1.0);
     island.set_drawer_visible(true);
+    if st.island_hwnd != 0 && !st.island_hidden && st.dock_transition.is_none() {
+        ledge_win32::window::ensure_window_topmost(st.island_hwnd);
+    }
+}
+
+pub(crate) fn dismiss_drawer(st: &mut AppCore, island: &IslandWindow) {
+    let was_msg = st.active_msg_notice.is_some()
+        || st
+            .drawer
+            .as_ref()
+            .map(|d| d.kind.starts_with("msg-"))
+            .unwrap_or(false);
+    st.drawer = None;
+    st.drawer_hovered = false;
+    st.active_msg_notice = None;
+    st.msg_hover_since = None;
+    st.msg_privacy_peeking = false;
+    st.chibi.set_mail_hold(None, ledge_core::MsgAppKind::Feishu);
+    if was_msg {
+        st.chibi_bubble_until = None;
+        island.set_chibi_bubble("".into());
+    }
+    island.set_drawer_kind("".into());
+    island.set_drawer_msg_app("".into());
+    island.set_drawer_msg_has_icon(false);
+    island.set_drawer_msg_icon(Image::default());
+    island.set_drawer_detail_open(false);
+    island.set_drawer_visible(false);
 }
 
 pub(crate) fn show_drawer(st: &mut AppCore, island: &IslandWindow, kind: &str, id: String, label: String) {
@@ -1242,15 +1448,62 @@ pub(crate) fn handle_app_msg(st: &mut AppCore, island: &IslandWindow, msg: AppMs
         AppMsg::ForegroundObserved { app, fs_busy } => {
             if let Some(a) = app {
                 if !a.is_self && !a.is_transient_shell {
+                    let pname = a.process_name.clone();
                     st.last_fg_app = Some(a);
+                    on_foreground_app_changed(st, island, &pname);
                 }
             }
             st.last_fs_busy = fs_busy;
             evaluate_app_dock_rules(st, island, false);
+            if st.island_hwnd != 0
+                && !st.island_hidden
+                && st.dock_transition.is_none()
+                && !st.is_dragging.load(Ordering::Relaxed)
+                && !st.is_sticky_dragging.load(Ordering::Relaxed)
+            {
+                ledge_win32::window::ensure_window_topmost(st.island_hwnd);
+            }
+        }
+        AppMsg::MessageReceived(msg) => {
+            handle_incoming_message(st, island, msg, false);
         }
     }
 }
 
+
+fn spawn_tearoff_drag(
+    st: &mut AppCore,
+    isl: &IslandWindow,
+    payload: TearOffPayload,
+    hint: Option<&str>,
+) {
+    if st.island_hwnd == 0
+        || st
+            .is_sticky_dragging
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return;
+    }
+    let hwnd = st.island_hwnd;
+    let (rx, ry, rw, rh) = st
+        .hitbox
+        .lock()
+        .map(|g| *g)
+        .unwrap_or((58.0, 0.0, 964.0, 574.0));
+    let tx = st.tx.clone();
+    if let Some(msg) = hint {
+        if st.target_expanded {
+            notify_island(st, isl, msg);
+        }
+    }
+    let _ = std::thread::Builder::new()
+        .name("ledge-tearoff".into())
+        .spawn(move || {
+            let cursor = ledge_win32::window::track_drag_tearoff(hwnd, rx, ry, rw, rh);
+            let _ = tx.send(AppMsg::TearOffDragResult { payload, cursor });
+        });
+}
 
 pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<AppCore>>) {
     let iw = island.as_weak();
@@ -1357,8 +1610,6 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                 .as_ref()
                 .map(|d| d.kind == "hydrate")
                 .unwrap_or(false);
-            st.drawer = None;
-            st.drawer_hovered = false;
             if was_hydrate {
                 st.sedentary.reminder_active = false;
                 st.sedentary.snooze_until = Some(Instant::now() + Duration::from_secs(600));
@@ -1371,7 +1622,21 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                 st.hover_in_since = None;
             }
             if let Some(isl) = w.upgrade() {
-                isl.set_drawer_visible(false);
+                if let Some(m) = st.active_msg_notice.as_ref() {
+                    let aid = m.resolved_app_id().to_string();
+                    if let Some(e) = st.unread_by_app.get_mut(&aid) {
+                        *e = e.saturating_sub(1);
+                        if *e == 0 {
+                            st.unread_by_app.remove(&aid);
+                        }
+                    }
+                }
+                dismiss_drawer(&mut st, &isl);
+                update_pill_widgets(&mut st, &isl);
+            } else {
+                st.drawer = None;
+                st.drawer_hovered = false;
+                st.active_msg_notice = None;
             }
         });
     }
@@ -1441,6 +1706,9 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                         set_island_expanded(&mut st, &isl, true, false);
                     }
                 }
+                "msg-feishu" | "msg-wechat" | "msg-vip" | "msg-spam" => {
+                    focus_message_app(&mut st, &isl, &dr.primary_value);
+                }
                 _ => {}
             }
         });
@@ -1450,14 +1718,14 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
         let w = iw.clone();
         island.on_drawer_secondary_action(move || {
             let Some(isl) = w.upgrade() else { return };
-            let mut st = c.borrow_mut();
-            let kind_and_sec = st
-                .drawer
-                .as_ref()
-                .map(|d| (d.kind.clone(), d.secondary_value.clone()));
-            let Some((kind, sec_val)) = kind_and_sec else {
-                return;
+            let (kind, sec_val) = {
+                let st = c.borrow();
+                let Some(d) = st.drawer.as_ref() else {
+                    return;
+                };
+                (d.kind.clone(), d.secondary_value.clone())
             };
+            let mut st = c.borrow_mut();
             if kind == "hydrate" {
                 st.drawer = None;
                 st.drawer_hovered = false;
@@ -1500,6 +1768,90 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                 let open = dr.detail_open;
                 isl.set_drawer_detail_open(open);
                 isl.set_drawer_secondary_label(if open { "收起" } else { "预览" }.into());
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
+        island.on_pill_open_messages(move |app| {
+            if let Some(isl) = w.upgrade() {
+                let mut st = c.borrow_mut();
+                let app_s = app.as_str().trim();
+                // Keep unread messages visible inside Message Center until user clicks "打开" or switches to the app!
+                let filter = if app_s.is_empty() || app_s == "all" {
+                    clear_all_unread(&mut st, &isl);
+                    "all"
+                } else {
+                    clear_app_badge_only(&mut st, &isl, app_s);
+                    app_s
+                };
+                isl.set_msg_filter(filter.into());
+                isl.set_msg_inbox_open(true);
+                set_island_expanded(&mut st, &isl, true, false);
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
+        island.on_pill_clear_app_messages(move |app| {
+            if let Some(isl) = w.upgrade() {
+                let mut st = c.borrow_mut();
+                let app_s = app.as_str().trim();
+                if app_s.is_empty() || app_s == "all" {
+                    clear_all_unread(&mut st, &isl);
+                } else {
+                    clear_app_unread(&mut st, &isl, app_s);
+                }
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
+        island.on_msg_delete(move |id| {
+            if let Some(isl) = w.upgrade() {
+                delete_recent_message(&mut c.borrow_mut(), &isl, id.as_str());
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
+        island.on_msg_focus(move |id| {
+            if let Some(isl) = w.upgrade() {
+                let mut st = c.borrow_mut();
+                isl.set_msg_inbox_open(false);
+                if st.target_expanded {
+                    set_island_expanded(&mut st, &isl, false, false);
+                }
+                focus_message_app(&mut st, &isl, id.as_str());
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
+        island.on_msg_start_drag_pin(move |id| {
+            if let Some(isl) = w.upgrade() {
+                let mut st = c.borrow_mut();
+                spawn_tearoff_drag(
+                    &mut st,
+                    &isl,
+                    TearOffPayload::Message(id.to_string()),
+                    Some("拖出即可把对话贴到桌面"),
+                );
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
+        island.on_msg_clear(move || {
+            if let Some(isl) = w.upgrade() {
+                clear_recent_messages(&mut c.borrow_mut(), &isl);
+                isl.set_msg_inbox_open(false);
             }
         });
     }
@@ -1830,30 +2182,15 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
         island.on_clip_start_drag_pin(move |id| {
             let Some(isl) = w.upgrade() else { return };
             let mut st = c.borrow_mut();
-            if st.palette_active
-                || st.island_hwnd == 0
-                || st
-                    .is_sticky_dragging
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-            {
+            if st.palette_active {
                 return;
             }
-            let hwnd = st.island_hwnd;
-            let (rx, ry, rw, rh) = st
-                .hitbox
-                .lock()
-                .map(|g| *g)
-                .unwrap_or((58.0, 0.0, 964.0, 574.0));
-            let tx = st.tx.clone();
-            let clip_id = id.to_string();
-            notify_island(&mut st, &isl, "拖出面板即可贴到桌面");
-            let _ = std::thread::Builder::new()
-                .name("ledge-clip-tearoff".into())
-                .spawn(move || {
-                    let cursor = ledge_win32::window::track_drag_tearoff(hwnd, rx, ry, rw, rh);
-                    let _ = tx.send(AppMsg::TearOffDragResult { clip_id, cursor });
-                });
+            spawn_tearoff_drag(
+                &mut st,
+                &isl,
+                TearOffPayload::Clip(id.to_string()),
+                Some("拖出面板即可贴到桌面"),
+            );
         });
     }
     {
@@ -1949,9 +2286,66 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                         st.stash_files = files;
                     }
                     push_stash_to_island(&st, &isl);
-                    update_pill_widgets(&st, &isl);
+                    update_pill_widgets(&mut st, &isl);
                     notify_island(&mut st, &isl, format!("已暂存 {} 个文件", strs.len()));
                 }
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
+        island.on_stash_start_drag_file(move |path, name, size_label| {
+            let Some(isl) = w.upgrade() else { return };
+            let path_s = path.to_string();
+            let name_s = name.to_string();
+            let size_s = size_label.to_string();
+            if path_s.trim().is_empty() {
+                return;
+            }
+            let flag = {
+                let mut st = c.borrow_mut();
+                if st
+                    .is_sticky_dragging
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return;
+                }
+                if st.target_expanded || st.morph > 0.05 {
+                    st.target_expanded = false;
+                    st.morph = 0.0;
+                    st.morph_from = 0.0;
+                    st.morph_elapsed = 1.0;
+                    st.panel_pinned = false;
+                    st.expanded_had_foreground = false;
+                    st.require_hover_exit = true;
+                    st.hover_cooldown_until = Some(Instant::now() + Duration::from_millis(500));
+                    isl.set_panel_pinned(false);
+                    isl.set_morph_progress(0.0);
+                    isl.set_expanded(false);
+                    if st.island_hwnd != 0 {
+                        st.last_hittest = false;
+                        let _ = isl.window().with_winit_window(|ww| ww.set_cursor_hittest(false));
+                        ledge_win32::window::apply_island_styles(st.island_hwnd, false, false);
+                        position_island_window(&st, &isl, false, false);
+                    }
+                }
+                st.is_sticky_dragging.clone()
+            };
+            let outcome = ledge_win32::files::start_smart_file_drag(&path_s, true);
+            flag.store(false, Ordering::Release);
+            match outcome {
+                SmartFileDragOutcome::PinToDesktop(x, y) => {
+                    pin_file_to_desktop_at(&c, &w, &path_s, &name_s, &size_s, x, y);
+                }
+                SmartFileDragOutcome::DroppedExternal => {
+                    let mut st = c.borrow_mut();
+                    st.chibi.trigger_event(ChibiEvent::HeadPat);
+                    let (bx, by) = island_burst_origin(&isl);
+                    st.outer_fx.trigger_event_burst(bx, by, "#10b981", 12);
+                }
+                SmartFileDragOutcome::Cancelled => {}
             }
         });
     }
@@ -1962,7 +2356,7 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
             let Some(isl) = w.upgrade() else { return };
             let mut st = c.borrow_mut();
             match ledge_win32::files::copy_files_to_clipboard(&[path.to_string()]) {
-                Ok(n) => notify_island(&mut st, &isl, format!("已复制 {} 个文件到剪贴板", n)),
+                Ok(n) => notify_island(&mut st, &isl, format!("已复制 {} 个文件到粘贴板", n)),
                 Err(e) => notify_island(&mut st, &isl, e.to_string()),
             }
         });
@@ -1999,7 +2393,7 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                 st.stash_files = files;
             }
             push_stash_to_island(&st, &isl);
-            update_pill_widgets(&st, &isl);
+            update_pill_widgets(&mut st, &isl);
         });
     }
     {
@@ -2013,7 +2407,7 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
             }
             st.stash_files.clear();
             push_stash_to_island(&st, &isl);
-            update_pill_widgets(&st, &isl);
+            update_pill_widgets(&mut st, &isl);
             notify_island(&mut st, &isl, "已清空暂存文件");
         });
     }
@@ -2032,11 +2426,29 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
     {
         let c = core.clone();
         let w = iw.clone();
+        island.on_note_start_drag_pin(move |txt| {
+            let Some(isl) = w.upgrade() else { return };
+            let trimmed = txt.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let mut st = c.borrow_mut();
+            spawn_tearoff_drag(
+                &mut st,
+                &isl,
+                TearOffPayload::Note(trimmed),
+                Some("拖出面板即可把便签贴到桌面"),
+            );
+        });
+    }
+    {
+        let c = core.clone();
+        let w = iw.clone();
         island.on_copy_plain(move |txt| {
             let Some(isl) = w.upgrade() else { return };
             let mut st = c.borrow_mut();
             let _ = ledge_win32::clipboard::write_text_clipboard(txt.as_str());
-            notify_island(&mut st, &isl, "已复制到剪贴板");
+            notify_island(&mut st, &isl, "已复制到粘贴板");
         });
     }
 
@@ -2049,9 +2461,9 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
             let mut st = c.borrow_mut();
             match ledge_win32::clipboard::read_text_clipboard(32_000_000) {
                 Ok(raw) if !raw.trim().is_empty() => {
-                    spawn_json_parse(&mut st, &isl, raw, "系统剪贴板".into(), None);
+                    spawn_json_parse(&mut st, &isl, raw, "系统粘贴板".into(), None);
                 }
-                Ok(_) => isl.set_json_error("剪贴板为空".into()),
+                Ok(_) => isl.set_json_error("粘贴板为空".into()),
                 Err(e) => isl.set_json_error(e.to_string().into()),
             }
         });
@@ -2114,7 +2526,7 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                 reset_json_inspector_view(&mut st, &isl);
             }
             push_captures_to_island(&st, &isl);
-            update_pill_widgets(&st, &isl);
+            update_pill_widgets(&mut st, &isl);
             notify_island(&mut st, &isl, "已删除该条捕获记录");
         });
     }
@@ -2143,7 +2555,7 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                     reset_json_inspector_view(&mut st, &isl);
                 }
                 push_captures_to_island(&st, &isl);
-                update_pill_widgets(&st, &isl);
+                update_pill_widgets(&mut st, &isl);
                 notify_island(&mut st, &isl, "已清空全部捕获记录");
             } else {
                 let target_host = st.capture_host_filter.clone();
@@ -2171,7 +2583,7 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                 }
                 st.capture_host_filter.clear();
                 push_captures_to_island(&st, &isl);
-                update_pill_widgets(&st, &isl);
+                update_pill_widgets(&mut st, &isl);
                 notify_island(&mut st, &isl, "已清空当前域名下的捕获记录");
             }
         });
@@ -2445,7 +2857,7 @@ pub(crate) fn wire_island_callbacks(island: &IslandWindow, core: &Rc<RefCell<App
                 let _ = ledge_win32::clipboard::write_text_clipboard(cmd.as_str());
                 st.paste_tracker
                     .paste_into_last_target()
-                    .unwrap_or_else(|_| "片段已复制到剪贴板".into())
+                    .unwrap_or_else(|_| "片段已复制到粘贴板".into())
             } else {
                 match ledge_win32::files::run_quick_command(kind.as_str(), cmd.as_str()) {
                     Ok(()) => "已执行快捷指令".into(),
@@ -2502,7 +2914,7 @@ mod tests {
         );
         assert_eq!(
             derive_side_bubble("已粘出 hello · 队列已全部粘完"),
-            ("emerald", "✓".into(), "已粘完".into(), "队列空".into())
+            ("emerald", "OK".into(), "已粘完".into(), "队列空".into())
         );
         assert_eq!(
             derive_side_bubble("夜深了，记得喝口水歇会儿"),

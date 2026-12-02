@@ -15,7 +15,8 @@ mod win {
         CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, POINT, RECT,
     };
     use windows::Win32::Graphics::Dwm::{
-        DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
+        DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_CLOAKED,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
     };
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
@@ -32,13 +33,13 @@ mod win {
         QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+        EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow,
         GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
         IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
-        SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT,
+        ShowWindow, GWL_EXSTYLE, GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+        SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     /// Applies island window styles. Only pass `refresh_taskbar = true` ONCE right after initial
@@ -136,7 +137,7 @@ mod win {
                 y,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
     }
@@ -242,6 +243,15 @@ mod win {
                     std::thread::sleep(std::time::Duration::from_millis(4));
                 }
             }
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+            );
             final_pct
         }
     }
@@ -315,7 +325,7 @@ mod win {
                 y,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
     }
@@ -411,6 +421,15 @@ mod win {
                     std::thread::sleep(std::time::Duration::from_millis(4));
                 }
             }
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+            );
             final_pct
         }
     }
@@ -465,6 +484,91 @@ mod win {
         unsafe {
             let hwnd = HWND(hwnd_raw as _);
             let _ = ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            if visible {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                );
+            }
+        }
+    }
+
+    fn is_window_cloaked(hwnd: HWND) -> bool {
+        unsafe {
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+        }
+    }
+
+    /// Ensures the island stays strictly at the top of the `HWND_TOPMOST` Z-order band
+    /// without stealing focus (`SWP_NOACTIVATE`) or causing unnecessary redraws when already on top.
+    pub fn ensure_window_topmost(hwnd_raw: isize) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        unsafe {
+            let hwnd = HWND(hwnd_raw as _);
+            if !IsWindowVisible(hwnd).as_bool() || is_window_cloaked(hwnd) {
+                return;
+            }
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let mut needs_raise = (ex & WS_EX_TOPMOST.0 as isize) == 0;
+            if !needs_raise {
+                let mut prev = GetWindow(hwnd, GW_HWNDPREV).unwrap_or_default();
+                let mut steps = 0usize;
+                while !prev.0.is_null() && steps < 48 {
+                    steps += 1;
+                    if IsWindowVisible(prev).as_bool() && !is_window_cloaked(prev) {
+                        let mut pr = RECT::default();
+                        if GetWindowRect(prev, &mut pr).is_ok()
+                            && (pr.right - pr.left) > 2
+                            && (pr.bottom - pr.top) > 2
+                        {
+                            let cls = window_class_name(prev);
+                            // Higher OS-reserved ZBID shell overlays cannot be beaten by normal HWND_TOPMOST.
+                            let is_os_band = matches!(
+                                cls.as_str(),
+                                "Windows.UI.Core.CoreWindow"
+                                    | "ForegroundStaging"
+                                    | "ApplicationManager_DesktopShellWindow"
+                                    | "XamlExplorerHostIslandWindow"
+                                    | "MultitaskingViewFrame"
+                                    | "TaskListThumbnailWnd"
+                                    | "IME"
+                                    | "MSCTFIME UI"
+                            );
+                            if !is_os_band {
+                                needs_raise = true;
+                                break;
+                            }
+                        }
+                    }
+                    prev = GetWindow(prev, GW_HWNDPREV).unwrap_or_default();
+                }
+            }
+            if needs_raise {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                );
+            }
         }
     }
 
@@ -1057,19 +1161,102 @@ mod win {
         ctx.out.truncate(12);
         ctx.out
     }
+
+    /// Finds the largest top-level window matching any process stem in `hints` (including
+    /// minimized windows), restores it if iconic, and activates it cleanly to the foreground.
+    pub fn focus_app_by_process_hints(hints: &[String]) -> bool {
+        if hints.is_empty() {
+            return false;
+        }
+        let hints_lower: Vec<String> = hints
+            .iter()
+            .map(|h| h.trim().trim_end_matches(".exe").to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        if hints_lower.is_empty() {
+            return false;
+        }
+        struct FindCtx<'a> {
+            self_pid: u32,
+            hints: &'a [String],
+            best_hwnd: Option<HWND>,
+            best_score: i64,
+        }
+        unsafe extern "system" fn enum_find(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam.0 as *mut FindCtx<'_>);
+            if !IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (ex & WS_EX_TOOLWINDOW.0 as isize) != 0 {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == ctx.self_pid {
+                return BOOL(1);
+            }
+            let Some(name) = crate::clipboard::process_name_by_pid(pid) else {
+                return BOOL(1);
+            };
+            let nl = name.to_ascii_lowercase();
+            if !ctx.hints.iter().any(|h| nl == *h || nl.contains(h.as_str())) {
+                return BOOL(1);
+            }
+            let mut wr = RECT::default();
+            let area = if GetWindowRect(hwnd, &mut wr).is_ok() {
+                let w = (wr.right - wr.left).max(0) as i64;
+                let h = (wr.bottom - wr.top).max(0) as i64;
+                w * h
+            } else {
+                0
+            };
+            let title_bonus = if GetWindowTextLengthW(hwnd) > 0 { 100_000 } else { 0 };
+            let iconic_bonus = if IsIconic(hwnd).as_bool() { 500_000 } else { 0 };
+            let score = area + title_bonus + iconic_bonus;
+            if score > ctx.best_score {
+                ctx.best_score = score;
+                ctx.best_hwnd = Some(hwnd);
+            }
+            BOOL(1)
+        }
+        unsafe {
+            let mut ctx = FindCtx {
+                self_pid: std::process::id(),
+                hints: &hints_lower,
+                best_hwnd: None,
+                best_score: -1,
+            };
+            let _ = EnumWindows(Some(enum_find), LPARAM(&mut ctx as *mut FindCtx<'_> as isize));
+            if let Some(hwnd) = ctx.best_hwnd {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                return true;
+            }
+            false
+        }
+    }
 }
 
 #[cfg(windows)]
 pub use win::{
     acquire_single_instance, apply_island_styles, apply_sticky_styles,
-    center_window_on_cursor_monitor, cursor_in_logical_rect, cursor_local_logical, focus_window,
-    get_cursor_pos, get_window_rect_tuple, inspect_foreground_app, is_foreground_window,
-    is_fullscreen_busy, is_primary_button_down, list_visible_desktop_apps, position_at_side_edge,
-    position_at_top_edge, read_system_dark_mode, run_horizontal_drag, run_vertical_drag,
-    run_window_drag, run_window_resize_br, set_click_through, set_dwm_transitions_disabled,
-    set_window_cloaked, set_window_pos_size, set_window_topmost, set_window_visible,
-    track_drag_tearoff, window_scale_factor, SingleInstanceGuard,
+    center_window_on_cursor_monitor, cursor_in_logical_rect, cursor_local_logical,
+    ensure_window_topmost, focus_app_by_process_hints, focus_window, get_cursor_pos,
+    get_window_rect_tuple, inspect_foreground_app, is_foreground_window, is_fullscreen_busy,
+    is_primary_button_down, list_visible_desktop_apps, position_at_side_edge, position_at_top_edge,
+    read_system_dark_mode, run_horizontal_drag, run_vertical_drag, run_window_drag,
+    run_window_resize_br, set_click_through, set_dwm_transitions_disabled, set_window_cloaked,
+    set_window_pos_size, set_window_topmost, set_window_visible, track_drag_tearoff,
+    window_scale_factor, SingleInstanceGuard,
 };
+
+#[cfg(not(windows))]
+pub fn ensure_window_topmost(_hwnd_raw: isize) {}
 
 #[cfg(not(windows))]
 pub fn apply_island_styles(_hwnd_raw: isize, _interactive: bool, _refresh_taskbar: bool) {}
@@ -1126,6 +1313,10 @@ pub fn inspect_foreground_app() -> Option<ForegroundAppState> {
 #[cfg(not(windows))]
 pub fn list_visible_desktop_apps() -> Vec<String> {
     Vec::new()
+}
+#[cfg(not(windows))]
+pub fn focus_app_by_process_hints(_hints: &[String]) -> bool {
+    false
 }
 #[cfg(not(windows))]
 pub fn center_window_on_cursor_monitor(_hwnd_raw: isize) {}

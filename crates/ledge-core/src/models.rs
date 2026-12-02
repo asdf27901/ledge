@@ -503,6 +503,8 @@ pub struct PillWidgets {
     pub captures: bool,
     #[serde(default = "default_true")]
     pub files: bool,
+    #[serde(default = "default_true")]
+    pub messages: bool,
     #[serde(default)]
     pub latest_clip: bool,
     #[serde(default)]
@@ -522,6 +524,7 @@ impl Default for PillWidgets {
             net: false,
             captures: true,
             files: true,
+            messages: true,
             latest_clip: false,
             note_line: false,
             custom_note_text: String::new(),
@@ -577,6 +580,10 @@ pub struct CharacterSwitches {
     pub roxy: bool,
     pub rudeus: bool,
     pub eris: bool,
+    #[serde(default = "default_true")]
+    pub frieren: bool,
+    #[serde(default = "default_true")]
+    pub lanyangyang: bool,
     #[serde(default)]
     pub custom_media_path: Option<String>,
 }
@@ -588,6 +595,8 @@ impl Default for CharacterSwitches {
             roxy: true,
             rudeus: true,
             eris: true,
+            frieren: true,
+            lanyangyang: true,
             custom_media_path: None,
         }
     }
@@ -769,6 +778,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub notify: NotifySettings,
     #[serde(default)]
+    pub messaging: crate::messaging::MessageSettings,
+    #[serde(default)]
     pub app_dock_rules: Vec<AppDockRule>,
 }
 
@@ -825,6 +836,7 @@ impl Default for AppSettings {
             modules: ModuleSwitches::default(),
             pill_widgets: PillWidgets::default(),
             notify: NotifySettings::default(),
+            messaging: crate::messaging::MessageSettings::default(),
             app_dock_rules: Vec::new(),
         }
     }
@@ -856,6 +868,20 @@ pub struct DesktopStickyRecord {
     /// Ambient guardian pose: 0=sit/rest, 1=wave, 2=signature lore pose, 3=jog
     #[serde(default)]
     pub guardian_pose: u8,
+    /// Optional IM dialogue sticky metadata (empty for clipboard stickies): "feishu" | "wechat" | "qq" | "dingtalk" | "custom:..."
+    #[serde(default)]
+    pub msg_app_kind: String,
+    #[serde(default)]
+    pub msg_time: String,
+    #[serde(default)]
+    pub msg_is_vip: bool,
+    #[serde(default)]
+    pub msg_accent_hex: String,
+    /// Optional File Sticky metadata (non-empty for pinned desktop file cards!)
+    #[serde(default)]
+    pub file_path: String,
+    #[serde(default)]
+    pub file_size_label: String,
 }
 
 #[cfg(test)]

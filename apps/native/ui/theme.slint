@@ -132,3 +132,38 @@ export struct AppDockRuleRow {
     action-label: string,  // "右侧风道" | "左侧风道" | "顶部横岛" | "自动隐藏"
     enabled: bool,
 }
+
+export struct MessageRow {
+    id: string,
+    app-id: string,
+    app-kind: string,  // "feishu" | "wechat" | "other"
+    app-name: string,
+    app-icon: image,
+    has-icon: bool,
+    accent-color: color,
+    sender: string,
+    body: string,
+    time-label: string,
+    is-vip: bool,
+    merged-count: int,
+}
+
+export struct UnreadAppBadge {
+    app-id: string,
+    app-name: string,
+    count: int,
+    icon: image,
+    has-icon: bool,
+    accent-color: color,
+}
+
+export struct MsgSourceRow {
+    id: string,
+    name: string,
+    enabled: bool,
+    builtin: bool,
+    icon: image,
+    has-icon: bool,
+    accent-color: color,
+    process-hint: string,
+}

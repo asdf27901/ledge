@@ -1,7 +1,7 @@
 use base64::Engine;
 use image::codecs::gif::GifDecoder;
 use image::AnimationDecoder;
-use ledge_core::{AppSettings, CustomCharacterPack, RunMode, RunwayWidthMode, ShowcaseMode};
+use ledge_core::{AppSettings, CustomCharacterPack, MsgAppKind, RunMode, RunwayWidthMode, ShowcaseMode};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -19,6 +19,10 @@ const FULL_RUDEUS: &[u8] = include_bytes!("../assets/chibi/rig_full_rudeus.png")
 const UP_ERIS: &[u8] = include_bytes!("../assets/chibi/rig_up_eris.png");
 const FULL_ERIS: &[u8] = include_bytes!("../assets/chibi/rig_full_eris.png");
 const ACT_ERIS_SLASH: &[u8] = include_bytes!("../assets/chibi/act_eris_slash.png");
+const UP_FRIEREN: &[u8] = include_bytes!("../assets/chibi/rig_up_frieren.png");
+const FULL_FRIEREN: &[u8] = include_bytes!("../assets/chibi/rig_full_frieren.png");
+const UP_LANYANGYANG: &[u8] = include_bytes!("../assets/chibi/rig_up_lanyangyang.png");
+const FULL_LANYANGYANG: &[u8] = include_bytes!("../assets/chibi/rig_full_lanyangyang.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChibiEvent {
@@ -30,6 +34,11 @@ pub enum ChibiEvent {
     LateNight,
     TypingBurst,
     DrinkWater,
+    MailFeishu,
+    MailWeChat,
+    MailVip,
+    MailSpam,
+    MailReplySent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,6 +47,8 @@ pub enum BuiltinKey {
     Roxy,
     Rudeus,
     Eris,
+    Frieren,
+    LanYangyang,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +57,8 @@ pub enum LoreStyle {
     Roxy,
     Rudeus,
     Eris,
+    Frieren,
+    LanYangyang,
     GenericSword,
     GenericMage,
     GenericGeneral,
@@ -60,7 +73,7 @@ pub struct BuiltinPresetInfo {
     pub aura_hex: &'static str,
 }
 
-pub const BUILTIN_PRESETS: [BuiltinPresetInfo; 4] = [
+pub const BUILTIN_PRESETS: [BuiltinPresetInfo; 6] = [
     BuiltinPresetInfo {
         key: BuiltinKey::Sylphy,
         id: "builtin:sylphy",
@@ -93,6 +106,22 @@ pub const BUILTIN_PRESETS: [BuiltinPresetInfo; 4] = [
         is_sword: true,
         aura_hex: "#ef4444",
     },
+    BuiltinPresetInfo {
+        key: BuiltinKey::Frieren,
+        id: "builtin:frieren",
+        default_name: "芙莉莲",
+        role_badge: "大魔法使 · 佐尔特拉克/花田",
+        is_sword: false,
+        aura_hex: "#93c5fd",
+    },
+    BuiltinPresetInfo {
+        key: BuiltinKey::LanYangyang,
+        id: "builtin:lanyangyang",
+        default_name: "懒羊羊",
+        role_badge: "羊村干饭王 · 零食与午睡",
+        is_sword: false,
+        aura_hex: "#fbbf24",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +135,12 @@ enum ActorAction {
     DashSlide,
     SitRest,
     DrinkWater,
+    // Full-squad message comedy actions (distinct from Combo wind!)
+    MailCarryFeishu,
+    MailCarryWeChat,
+    MailVipShock,
+    MailSpamDodge,
+    MailThrowReply,
     // Sylphiette (Fitz) exclusive — whisper-quiet wind, healing & silent barrier
     SylphyWindGlide,
     SylphyHealBloom,
@@ -126,6 +161,16 @@ enum ActorAction {
     ErisMadDogCombo,
     ErisToukiBurst,
     ErisFierceTsundere,
+    // Frieren exclusive — Zoltraak beam, Flower Field magic, Mimic chest panic, Sleepy oversleep
+    FrierenZoltraak,
+    FrierenFlowerField,
+    FrierenMimic,
+    FrierenSleepy,
+    // Lan Yangyang exclusive — Cloud Nap + snot bubble, Snack Feast, Grey Wolf panic run, Ice-cream happy bounce
+    LanNapCloud,
+    LanSnackFeast,
+    LanPanicRun,
+    LanHappyBounce,
 }
 
 #[derive(Clone)]
@@ -230,6 +275,7 @@ enum ProjKind {
     WindBlade,
     Icicle,
     StoneCannon,
+    ZoltraakBeam,
 }
 
 struct Projectile {
@@ -303,6 +349,20 @@ pub struct ChibiEngine {
     typing_intensity: f32,
     /// Active action preview lock driven from Settings live stage preview
     preview_spec: Option<PreviewSpec>,
+    /// Active message drawer hold event: keeps the whole squad locked in unified formation & sync until drawer closes
+    mail_hold_event: Option<ChibiEvent>,
+    /// Which IM app icon (Feishu / WeChat / QQ / DingTalk / custom) the squad is currently holding/dodging/tossing
+    mail_app_kind: MsgAppKind,
+    mail_app_id: String,
+    mail_accent_hex: String,
+    /// Shared squad clock for 100% frame-accurate synchronization during Mail* choreography
+    mail_sync_timer: f32,
+    /// Genuine extracted (or crisp vector fallback) 64x64 premultiplied Feishu & WeChat icons
+    feishu_icon: Pixmap,
+    wechat_icon: Pixmap,
+    /// Lazily extracted 64x64 premultiplied icons for any other watched desktop app (`qq`, `dingtalk`, `wecom`, `custom:*`)
+    /// Value is `(pixmap, is_real_extracted_icon)`.
+    dynamic_app_icons: HashMap<String, (Pixmap, bool)>,
 }
 
 impl ChibiEngine {
@@ -388,6 +448,46 @@ impl ChibiEngine {
                 },
             },
         );
+        builtins.insert(
+            BuiltinKey::Frieren,
+            ActorSpec {
+                id: "builtin:frieren".into(),
+                style: LoreStyle::Frieren,
+                hip_x: 0.51,
+                hip_y: 0.74,
+                upright_lean: -0.22,
+                leg_color: hex_color("#3b3e47"),
+                far_leg: hex_color("#292c34"),
+                boot: hex_color("#7c5236"),
+                far_boot: hex_color("#5a3a25"),
+                glow: hex_color("#93c5fd"),
+                visual: ActorVisual::Puppet {
+                    upper: decode_png_sprite(UP_FRIEREN),
+                    full: decode_png_sprite(FULL_FRIEREN),
+                    action_pose: None,
+                },
+            },
+        );
+        builtins.insert(
+            BuiltinKey::LanYangyang,
+            ActorSpec {
+                id: "builtin:lanyangyang".into(),
+                style: LoreStyle::LanYangyang,
+                hip_x: 0.495,
+                hip_y: 0.815,
+                upright_lean: -0.04,
+                leg_color: hex_color("#fdcaa5"),
+                far_leg: hex_color("#e5ae87"),
+                boot: hex_color("#fdcaa5"),
+                far_boot: hex_color("#e5ae87"),
+                glow: hex_color("#fbbf24"),
+                visual: ActorVisual::Puppet {
+                    upper: decode_png_sprite(UP_LANYANGYANG),
+                    full: decode_png_sprite(FULL_LANYANGYANG),
+                    action_pose: None,
+                },
+            },
+        );
 
         let mut rng = Rng(0xA53C_19F7);
         let mut wind_streaks = Vec::with_capacity(24);
@@ -425,7 +525,62 @@ impl ChibiEngine {
             gaze_target: None,
             typing_intensity: 0.0,
             preview_spec: None,
+            mail_hold_event: None,
+            mail_app_kind: MsgAppKind::Feishu,
+            mail_app_id: "feishu".into(),
+            mail_accent_hex: "#38bdf8".into(),
+            mail_sync_timer: 0.0,
+            feishu_icon: load_or_render_app_icon(MsgAppKind::Feishu),
+            wechat_icon: load_or_render_app_icon(MsgAppKind::WeChat),
+            dynamic_app_icons: HashMap::new(),
         }
+    }
+
+    pub fn app_icon_slint_image(&self, app: MsgAppKind) -> Image {
+        match app {
+            MsgAppKind::WeChat => pixmap_to_slint_image(&self.wechat_icon),
+            _ => pixmap_to_slint_image(&self.feishu_icon),
+        }
+    }
+
+    /// Ensures an icon is cached for any watched source `app_id` and returns `(slint::Image, is_real_icon)`.
+    pub fn source_icon_slint_image(
+        &mut self,
+        app_id: &str,
+        process_hints: &[String],
+        accent_hex: &str,
+    ) -> (Image, bool) {
+        if app_id == "feishu" {
+            return (pixmap_to_slint_image(&self.feishu_icon), true);
+        }
+        if app_id == "wechat" {
+            return (pixmap_to_slint_image(&self.wechat_icon), true);
+        }
+        if let Some((pm, is_real)) = self.dynamic_app_icons.get(app_id) {
+            return if *is_real {
+                (pixmap_to_slint_image(pm), true)
+            } else {
+                (Image::default(), false)
+            };
+        }
+        let entry = load_or_render_source_icon(app_id, process_hints, accent_hex);
+        let is_real = entry.1;
+        let img = if is_real {
+            pixmap_to_slint_image(&entry.0)
+        } else {
+            Image::default()
+        };
+        self.dynamic_app_icons.insert(app_id.to_string(), entry);
+        (img, is_real)
+    }
+
+    fn active_override_icon(&self) -> Option<&Pixmap> {
+        if self.mail_app_id == "feishu" || self.mail_app_id == "wechat" {
+            return None;
+        }
+        self.dynamic_app_icons
+            .get(&self.mail_app_id)
+            .map(|(pm, _)| pm)
     }
 
     pub fn set_gaze_target(&mut self, target: Option<(f32, f32, bool)>) {
@@ -474,6 +629,8 @@ impl ChibiEngine {
             "roxy" => Some("builtin:roxy".to_string()),
             "rudeus" => Some("builtin:rudeus".to_string()),
             "eris" => Some("builtin:eris".to_string()),
+            "frieren" => Some("builtin:frieren".to_string()),
+            "lanyangyang" => Some("builtin:lanyangyang".to_string()),
             _ => None,
         };
         let make_universal = |act: ActorAction, dur: f32| match &target_id {
@@ -491,6 +648,36 @@ impl ChibiEngine {
             "signature" => PreviewSpec::AllSignature,
             "typing_burst" => make_universal(ActorAction::Sprint, 2.2),
             "hydrate" => make_universal(ActorAction::DrinkWater, 3.0),
+            "mail_feishu" => {
+                self.mail_app_kind = MsgAppKind::Feishu;
+                self.mail_app_id = "feishu".into();
+                self.mail_accent_hex = "#38bdf8".into();
+                make_universal(ActorAction::MailCarryFeishu, 3.2)
+            }
+            "mail_wechat" => {
+                self.mail_app_kind = MsgAppKind::WeChat;
+                self.mail_app_id = "wechat".into();
+                self.mail_accent_hex = "#10b981".into();
+                make_universal(ActorAction::MailCarryWeChat, 3.2)
+            }
+            "mail_vip" => {
+                self.mail_app_kind = MsgAppKind::Feishu;
+                self.mail_app_id = "feishu".into();
+                self.mail_accent_hex = "#f43f5e".into();
+                make_universal(ActorAction::MailVipShock, 2.8)
+            }
+            "mail_spam" => {
+                self.mail_app_kind = MsgAppKind::Feishu;
+                self.mail_app_id = "feishu".into();
+                self.mail_accent_hex = "#f59e0b".into();
+                make_universal(ActorAction::MailSpamDodge, 3.4)
+            }
+            "mail_reply" => {
+                self.mail_app_kind = MsgAppKind::Feishu;
+                self.mail_app_id = "feishu".into();
+                self.mail_accent_hex = "#38bdf8".into();
+                make_universal(ActorAction::MailThrowReply, 2.2)
+            }
             "sylphy_glide" => {
                 PreviewSpec::ActorExclusive("builtin:sylphy".into(), ActorAction::SylphyWindGlide, 2.8)
             }
@@ -539,6 +726,30 @@ impl ChibiEngine {
             "eris_tsundere" => {
                 PreviewSpec::ActorExclusive("builtin:eris".into(), ActorAction::ErisFierceTsundere, 2.6)
             }
+            "frieren_zoltraak" => {
+                PreviewSpec::ActorExclusive("builtin:frieren".into(), ActorAction::FrierenZoltraak, 2.8)
+            }
+            "frieren_flower" => {
+                PreviewSpec::ActorExclusive("builtin:frieren".into(), ActorAction::FrierenFlowerField, 3.2)
+            }
+            "frieren_mimic" => {
+                PreviewSpec::ActorExclusive("builtin:frieren".into(), ActorAction::FrierenMimic, 3.0)
+            }
+            "frieren_sleepy" => {
+                PreviewSpec::ActorExclusive("builtin:frieren".into(), ActorAction::FrierenSleepy, 3.2)
+            }
+            "lan_nap" => {
+                PreviewSpec::ActorExclusive("builtin:lanyangyang".into(), ActorAction::LanNapCloud, 3.2)
+            }
+            "lan_snack" => {
+                PreviewSpec::ActorExclusive("builtin:lanyangyang".into(), ActorAction::LanSnackFeast, 2.8)
+            }
+            "lan_panic" => {
+                PreviewSpec::ActorExclusive("builtin:lanyangyang".into(), ActorAction::LanPanicRun, 2.6)
+            }
+            "lan_bounce" => {
+                PreviewSpec::ActorExclusive("builtin:lanyangyang".into(), ActorAction::LanHappyBounce, 2.6)
+            }
             _ => {
                 self.clear_action_preview();
                 return;
@@ -575,6 +786,10 @@ impl ChibiEngine {
     }
 
     pub fn trigger_event(&mut self, ev: ChibiEvent) {
+        if mail_event_action(ev).is_some() {
+            self.mail_sync_timer = 0.0;
+            self.projectiles.clear();
+        }
         let keys: Vec<String> = self.runtimes.keys().cloned().collect();
         for id in keys {
             let Some(rt) = self.runtimes.get_mut(&id) else {
@@ -586,22 +801,30 @@ impl ChibiEngine {
                     "builtin:rudeus" => (ActorAction::RudeusStoneCannon, 2.8),
                     "builtin:sylphy" => (ActorAction::SylphySilentBarrier, 2.8),
                     "builtin:eris" => (ActorAction::PeekLook, 2.4),
+                    "builtin:frieren" => (ActorAction::FrierenZoltraak, 2.8),
+                    "builtin:lanyangyang" => (ActorAction::LanPanicRun, 2.6),
                     _ => (ActorAction::Wave, 2.4),
                 },
                 ChibiEvent::StickyPinned => match id.as_str() {
                     "builtin:eris" => (ActorAction::ErisSwordOfLight, 2.2),
                     "builtin:sylphy" => (ActorAction::SylphyWindBlade, 2.2),
+                    "builtin:frieren" => (ActorAction::FrierenFlowerField, 2.6),
+                    "builtin:lanyangyang" => (ActorAction::LanSnackFeast, 2.4),
                     _ => (ActorAction::Hop, 1.8),
                 },
                 ChibiEvent::PomodoroDone => match id.as_str() {
                     "builtin:sylphy" => (ActorAction::SylphyHealBloom, 3.6),
                     "builtin:eris" => (ActorAction::ErisToukiBurst, 3.0),
+                    "builtin:frieren" => (ActorAction::FrierenFlowerField, 3.4),
+                    "builtin:lanyangyang" => (ActorAction::LanHappyBounce, 3.0),
                     _ => (ActorAction::Hop, 2.8),
                 },
                 ChibiEvent::HeadPat => (ActorAction::Hop, 1.8),
                 ChibiEvent::HighCpu => (ActorAction::Sprint, 2.6),
                 ChibiEvent::LateNight => match id.as_str() {
                     "builtin:sylphy" => (ActorAction::SylphyHealBloom, 3.8),
+                    "builtin:frieren" => (ActorAction::FrierenSleepy, 3.8),
+                    "builtin:lanyangyang" => (ActorAction::LanNapCloud, 3.8),
                     _ => (ActorAction::SitRest, 3.8),
                 },
                 ChibiEvent::TypingBurst => match id.as_str() {
@@ -609,15 +832,27 @@ impl ChibiEngine {
                     "builtin:roxy" => (ActorAction::RoxyIcicleBarrage, 2.4),
                     "builtin:rudeus" => (ActorAction::RudeusStoneCannon, 2.4),
                     "builtin:eris" => (ActorAction::ErisMadDogCombo, 2.4),
+                    "builtin:frieren" => (ActorAction::FrierenZoltraak, 2.4),
+                    "builtin:lanyangyang" => (ActorAction::LanPanicRun, 2.4),
                     _ => (ActorAction::Sprint, 2.4),
                 },
                 ChibiEvent::DrinkWater => (ActorAction::DrinkWater, 3.6),
+                ChibiEvent::MailFeishu => (ActorAction::MailCarryFeishu, 3.2),
+                ChibiEvent::MailWeChat => (ActorAction::MailCarryWeChat, 3.2),
+                ChibiEvent::MailVip => (ActorAction::MailVipShock, 2.9),
+                ChibiEvent::MailSpam => (ActorAction::MailSpamDodge, 3.6),
+                ChibiEvent::MailReplySent => (ActorAction::MailThrowReply, 2.2),
             };
             rt.action = act;
             rt.timer = 0.0;
             rt.duration = dur;
             rt.shots_fired = 0;
             rt.event_locked = true;
+            if is_mail_action(act) {
+                rt.phase = 0.0;
+                rt.patrol_dir = 1.0;
+                rt.wt_flip = false;
+            }
             // Also trigger exciting free-roaming wind-tunnel reaction!
             match ev {
                 ChibiEvent::HeadPat => {
@@ -633,6 +868,24 @@ impl ChibiEngine {
                 }
                 ChibiEvent::DrinkWater => {
                     rt.wt_event_fx = Some((ChibiEvent::DrinkWater, 3.2));
+                }
+                ChibiEvent::MailFeishu | ChibiEvent::MailWeChat => {
+                    rt.wt_vy = -0.58;
+                    rt.wt_event_fx = Some((ev, 3.2));
+                }
+                ChibiEvent::MailVip => {
+                    rt.wt_vy = -1.15;
+                    rt.wt_event_fx = Some((ChibiEvent::MailVip, 2.9));
+                }
+                ChibiEvent::MailSpam => {
+                    rt.wt_vy = -0.55;
+                    rt.wt_spin = std::f32::consts::TAU * 2.0;
+                    rt.wt_event_fx = Some((ChibiEvent::MailSpam, 3.6));
+                }
+                ChibiEvent::MailReplySent => {
+                    rt.wt_vy = -0.70;
+                    rt.wt_spin = std::f32::consts::TAU;
+                    rt.wt_event_fx = Some((ChibiEvent::MailReplySent, 2.2));
                 }
                 _ => {
                     rt.wt_target_y = self.rng.range(0.14, 0.86);
@@ -669,6 +922,83 @@ impl ChibiEngine {
         }
     }
 
+    /// Locks or releases the unified full-squad message choreography while a message drawer is open.
+    pub fn set_mail_hold(&mut self, ev: Option<ChibiEvent>, app: MsgAppKind) {
+        let id = app.as_str().to_string();
+        self.set_mail_hold_source(ev, app, &id, &app.default_process_hints(), "#0ea5e9");
+    }
+
+    /// Locks or releases unified full-squad choreography using the real icon of any watched `app_id`.
+    pub fn set_mail_hold_source(
+        &mut self,
+        ev: Option<ChibiEvent>,
+        app: MsgAppKind,
+        app_id: &str,
+        process_hints: &[String],
+        accent_hex: &str,
+    ) {
+        self.mail_hold_event = ev;
+        if let Some(e) = ev {
+            self.mail_app_kind = app;
+            self.mail_app_id = app_id.to_string();
+            self.mail_accent_hex = if accent_hex.trim().is_empty() {
+                if app == MsgAppKind::WeChat {
+                    "#10b981".into()
+                } else {
+                    "#38bdf8".into()
+                }
+            } else {
+                accent_hex.to_string()
+            };
+            if app_id != "feishu"
+                && app_id != "wechat"
+                && self
+                    .dynamic_app_icons
+                    .get(app_id)
+                    .map(|(_, is_real)| !*is_real)
+                    .unwrap_or(false)
+            {
+                self.dynamic_app_icons.remove(app_id);
+            }
+            let _ = self.source_icon_slint_image(app_id, process_hints, accent_hex);
+            self.mail_sync_timer = 0.0;
+            self.projectiles.clear();
+            self.trigger_event(e);
+        } else {
+            for rt in self.runtimes.values_mut() {
+                if matches!(
+                    rt.action,
+                    ActorAction::MailCarryFeishu
+                        | ActorAction::MailCarryWeChat
+                        | ActorAction::MailVipShock
+                        | ActorAction::MailSpamDodge
+                ) {
+                    rt.event_locked = false;
+                    rt.timer = rt.duration;
+                }
+                if matches!(
+                    rt.wt_event_fx.map(|(e, _)| e),
+                    Some(
+                        ChibiEvent::MailFeishu
+                            | ChibiEvent::MailWeChat
+                            | ChibiEvent::MailVip
+                            | ChibiEvent::MailSpam
+                    )
+                ) {
+                    rt.wt_event_fx = None;
+                }
+            }
+        }
+    }
+
+    /// Triggers the synchronized full-squad reply toss using the real icon of `app`.
+    #[allow(dead_code)]
+    pub fn trigger_mail_reply(&mut self, app: MsgAppKind) {
+        self.set_mail_hold(None, app);
+        self.mail_app_kind = app;
+        self.trigger_event(ChibiEvent::MailReplySent);
+    }
+
     /// Renders a single perched chibi guardian sprite (48×48 logical px, 2× supersampled)
     /// for floating desktop stickies, supporting ambient poses, gaze facing, head-pat hops,
     /// and cross-sticky buddy waves with floating mini hearts.
@@ -687,6 +1017,8 @@ impl ChibiEngine {
             "roxy" => BuiltinKey::Roxy,
             "rudeus" => BuiltinKey::Rudeus,
             "eris" => BuiltinKey::Eris,
+            "frieren" => BuiltinKey::Frieren,
+            "lanyangyang" => BuiltinKey::LanYangyang,
             _ => BuiltinKey::Sylphy,
         };
         let Some(spec) = self.builtins.get(&key).cloned() else {
@@ -721,6 +1053,8 @@ impl ChibiEngine {
                     BuiltinKey::Roxy => ActorAction::RoxyChantCircle,
                     BuiltinKey::Rudeus => ActorAction::RudeusForesightEye,
                     BuiltinKey::Eris => ActorAction::ErisToukiBurst,
+                    BuiltinKey::Frieren => ActorAction::FrierenFlowerField,
+                    BuiltinKey::LanYangyang => ActorAction::LanNapCloud,
                 },
                 3 => ActorAction::Run,
                 _ => ActorAction::SitRest,
@@ -756,6 +1090,13 @@ impl ChibiEngine {
             hw_gust_cd: 2.0,
         };
 
+        let icons = AppIconSet {
+            feishu: &self.feishu_icon,
+            wechat: &self.wechat_icon,
+            active_override: self.active_override_icon(),
+            active_app: self.mail_app_kind,
+            accent: hex_color(&self.mail_accent_hex),
+        };
         draw_actor(
             &mut pixmap,
             ss,
@@ -768,6 +1109,7 @@ impl ChibiEngine {
             true,
             is_dark,
             false,
+            icons,
         );
 
         if happy {
@@ -813,6 +1155,8 @@ impl ChibiEngine {
             BuiltinKey::Roxy => FULL_ROXY,
             BuiltinKey::Rudeus => FULL_RUDEUS,
             BuiltinKey::Eris => FULL_ERIS,
+            BuiltinKey::Frieren => FULL_FRIEREN,
+            BuiltinKey::LanYangyang => FULL_LANYANGYANG,
         };
         if let Some(sp) = decode_png_sprite(bytes) {
             pixmap_to_slint_image(&sp.pixmap)
@@ -874,6 +1218,12 @@ impl ChibiEngine {
             if settings.characters.eris {
                 n += 1;
             }
+            if settings.characters.frieren {
+                n += 1;
+            }
+            if settings.characters.lanyangyang {
+                n += 1;
+            }
         }
         for id in &settings.enabled_custom_packs {
             if self.custom_actors.contains_key(id) {
@@ -932,6 +1282,8 @@ impl ChibiEngine {
                 (settings.characters.roxy, BuiltinKey::Roxy),
                 (settings.characters.rudeus, BuiltinKey::Rudeus),
                 (settings.characters.eris, BuiltinKey::Eris),
+                (settings.characters.frieren, BuiltinKey::Frieren),
+                (settings.characters.lanyangyang, BuiltinKey::LanYangyang),
             ] {
                 if enabled {
                     if let Some(s) = self.builtins.get(&key) {
@@ -1045,8 +1397,14 @@ impl ChibiEngine {
 
         let bottom_y = css_h - if compact { 1.5 } else { 3.0 };
 
-        // Smooth horizontal headwind tunnel strength during typing combo (walking into headwind + random blow-away!)
-        let target_hw = if !compact && settings.fx.run_anim {
+        // Smooth horizontal headwind tunnel strength during typing combo (yields cleanly while
+        // full-squad message comedy actions play so the two never visually clash!)
+        let msg_anim_playing = self.mail_hold_event.is_some()
+            || self.runtimes.values().any(|rt| rt.event_locked && is_mail_action(rt.action));
+        if msg_anim_playing {
+            self.mail_sync_timer += dt;
+        }
+        let target_hw = if !compact && settings.fx.run_anim && !msg_anim_playing {
             if self.combo_tier_hint > 0 {
                 (0.50 + self.combo_tier_hint as f32 * 0.17).clamp(0.0, 1.0)
             } else if settings.typing_rhythm_enabled && self.typing_intensity >= 0.32 {
@@ -1224,7 +1582,19 @@ impl ChibiEngine {
                             }
                         }
                     }
+                } else if let Some((hold_act, hold_dur)) =
+                    self.mail_hold_event.and_then(mail_event_action)
+                {
+                    // Keep the ENTIRE squad in 100% frame-accurate lockstep while the message drawer is open!
+                    rt.action = hold_act;
+                    rt.duration = hold_dur;
+                    rt.timer = self.mail_sync_timer % hold_dur;
+                    rt.phase = 0.0;
+                    rt.event_locked = true;
                 } else if rt.event_locked {
+                    if is_mail_action(rt.action) {
+                        rt.timer = self.mail_sync_timer;
+                    }
                     if rt.timer >= rt.duration {
                         rt.event_locked = false;
                     }
@@ -1276,9 +1646,11 @@ impl ChibiEngine {
                 }
 
                 let phase_mult = match rt.action {
+                    ActorAction::LanPanicRun => 1.9,
                     ActorAction::Sprint => 1.65,
+                    ActorAction::FrierenMimic => 1.6,
                     ActorAction::ErisMadDogCombo => 1.5,
-                    ActorAction::Hop | ActorAction::RudeusEarthPillar => 1.2,
+                    ActorAction::Hop | ActorAction::RudeusEarthPillar | ActorAction::LanHappyBounce => 1.25,
                     ActorAction::Run => 1.0,
                     _ => 0.45,
                 };
@@ -1296,15 +1668,29 @@ impl ChibiEngine {
                     }
                 }
 
+                // Unified squad formation glide during any Mail* event (zero overlap, even spacing, unified right facing!)
+                if !compact && is_mail_action(rt.action) {
+                    let slot = (css_w - 28.0).max(16.0) / total.max(1) as f32;
+                    let form_x = 14.0 + slot * (idx as f32 + 0.5);
+                    rt.patrol_x += (form_x - rt.patrol_x) * (dt * 14.0).min(1.0);
+                    rt.patrol_dir = 1.0;
+                }
+
                 // Free patrol movement (pause walking when attentively watching a dragged file/clip!)
                 let attentive_drag = !compact && self.gaze_target.map(|(_, _, att)| att).unwrap_or(false);
-                if !attentive_drag && !compact && settings.run_mode == RunMode::Patrol && active_mode == ShowcaseMode::Random {
+                if !attentive_drag
+                    && !compact
+                    && !is_mail_action(rt.action)
+                    && settings.run_mode == RunMode::Patrol
+                    && active_mode == ShowcaseMode::Random
+                {
                     let progress = (rt.timer / rt.duration.max(0.1)).clamp(0.0, 1.0);
                     let move_spd = match rt.action {
                         ActorAction::Run => 24.0 + eff_speed * 6.0,
                         ActorAction::Sprint => 44.0 + eff_speed * 9.5,
+                        ActorAction::LanPanicRun => 56.0 + eff_speed * 10.5,
                         ActorAction::SylphyWindGlide => 30.0 + eff_speed * 5.0,
-                        ActorAction::Hop => 14.0 + eff_speed * 3.0,
+                        ActorAction::Hop | ActorAction::LanHappyBounce => 16.0 + eff_speed * 3.2,
                         ActorAction::DashSlide => {
                             if progress < 0.45 {
                                 46.0 + eff_speed * 7.5
@@ -1345,8 +1731,11 @@ impl ChibiEngine {
                 }
             }
 
-            // Compute horizontal position & facing (with live cursor gaze tracking & smart preview facing!)
-            let (cx, mut flip) = if compact || settings.run_mode == RunMode::Treadmill {
+            // Compute horizontal position & facing (with live cursor gaze tracking & unified squad Mail* formation!)
+            let mail_unified = !compact && is_mail_action(rt.action);
+            let (cx, mut flip) = if mail_unified {
+                (rt.patrol_x.clamp(14.0, (css_w - 14.0).max(18.0)), false)
+            } else if compact || settings.run_mode == RunMode::Treadmill {
                 let slot = (css_w - 16.0) / total.max(1) as f32;
                 let x = 8.0 + slot * (idx as f32 + 0.5);
                 (x, false)
@@ -1358,6 +1747,7 @@ impl ChibiEngine {
             };
 
             if !compact
+                && !mail_unified
                 && (preview_override.is_some()
                     || matches!(
                         rt.action,
@@ -1372,7 +1762,7 @@ impl ChibiEngine {
             }
 
             let mut draw_rt_override: Option<ActorRuntime> = None;
-            if !compact && preview_override.is_none() {
+            if !compact && !mail_unified && preview_override.is_none() {
                 if let Some((gx, gy, attentive)) = self.gaze_target {
                     let dx = gx - cx;
                     let deadband = if attentive { 5.0 } else { 10.0 };
@@ -1517,6 +1907,33 @@ impl ChibiEngine {
                             }
                         }
                     }
+                    ActorAction::FrierenZoltraak => {
+                        if progress > 0.36 && rt.shots_fired == 0 {
+                            rt.shots_fired = 1;
+                            self.projectiles.push(Projectile {
+                                x: cx + dir_sign * 16.0,
+                                y: bottom_y - target_char_h * 0.56,
+                                vx: dir_sign * 185.0,
+                                vy: 0.0,
+                                r: 5.2,
+                                life: 1.0,
+                                age: 0.0,
+                                color: hex_color("#93c5fd"),
+                                kind: ProjKind::ZoltraakBeam,
+                            });
+                            for k in 0..7 {
+                                self.sparks.push(Spark {
+                                    x: cx + dir_sign * 15.0,
+                                    y: bottom_y - target_char_h * 0.56 + self.rng.range(-5.0, 5.0),
+                                    vx: dir_sign * self.rng.range(30.0, 78.0),
+                                    vy: self.rng.range(-24.0, 24.0),
+                                    r: self.rng.range(1.1, 2.0),
+                                    life: 0.85,
+                                    color: if k % 2 == 0 { Color::WHITE } else { hex_color("#93c5fd") },
+                                });
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1654,6 +2071,21 @@ impl ChibiEngine {
                 );
             } else {
                 let active_rt = draw_rt_override.as_ref().unwrap_or(rt);
+                let active_override =
+                    if self.mail_app_id == "feishu" || self.mail_app_id == "wechat" {
+                        None
+                    } else {
+                        self.dynamic_app_icons
+                            .get(&self.mail_app_id)
+                            .map(|(pm, _)| pm)
+                    };
+                let icons = AppIconSet {
+                    feishu: &self.feishu_icon,
+                    wechat: &self.wechat_icon,
+                    active_override,
+                    active_app: self.mail_app_kind,
+                    accent: hex_color(&self.mail_accent_hex),
+                };
                 draw_actor(
                     &mut pixmap,
                     ss,
@@ -1666,6 +2098,7 @@ impl ChibiEngine {
                     settings.fx.run_anim,
                     is_dark,
                     compact,
+                    icons,
                 );
                 if draw_rt_override.is_some() {
                     let bob = (self.global_clock * 2.4 + idx as f32).sin() * 1.4;
@@ -1712,6 +2145,45 @@ impl ChibiEngine {
                         self.rng.range(-4.0, 4.0),
                         -18.0,
                     ),
+                    ActorAction::FrierenFlowerField if self.rng.f32() < 0.34 => {
+                        let pick = (self.rng.next_u32() % 3) as u8;
+                        let petal_col = match pick {
+                            0 => hex_color("#f9a8d4"),
+                            1 => hex_color("#fde68a"),
+                            _ => hex_color("#93c5fd"),
+                        };
+                        (
+                            true,
+                            petal_col,
+                            cx + self.rng.range(-12.0, 12.0),
+                            bottom_y - self.rng.range(2.0, target_char_h * 0.45),
+                            self.rng.range(-8.0, 8.0),
+                            -14.0,
+                        )
+                    }
+                    ActorAction::LanSnackFeast | ActorAction::LanHappyBounce
+                        if self.rng.f32() < 0.30 =>
+                    {
+                        (
+                            true,
+                            hex_color("#fde047"),
+                            cx + self.rng.range(-9.0, 9.0),
+                            bottom_y - target_char_h * self.rng.range(0.45, 0.92),
+                            self.rng.range(-10.0, 10.0),
+                            -16.0,
+                        )
+                    }
+                    ActorAction::LanPanicRun if self.rng.f32() < 0.42 => {
+                        let dust = if is_dark { hex_color("#e2e8f0") } else { hex_color("#94a3b8") };
+                        (
+                            true,
+                            dust,
+                            cx - dir_sign * 7.0,
+                            bottom_y - 2.0,
+                            -dir_sign * self.rng.range(18.0, 36.0),
+                            -self.rng.range(8.0, 18.0),
+                        )
+                    }
                     _ => (false, spec.glow, 0.0, 0.0, 0.0, 0.0),
                 };
                 if should_spark {
@@ -1857,6 +2329,59 @@ impl ChibiEngine {
                         with_alpha(hex_color("#fde68a"), alpha * 0.9),
                     );
                 }
+                ProjKind::ZoltraakBeam => {
+                    // Iconic Frieren Zoltraak: blazing luminous white-sky piercing lance + trailing mana rings!
+                    draw_tapered_lance(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 28.0,
+                        pr.y,
+                        pr.x + dir * 10.0,
+                        pr.y,
+                        3.8,
+                        with_alpha(hex_color("#60a5fa"), alpha * 0.52),
+                    );
+                    draw_tapered_lance(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 22.0,
+                        pr.y,
+                        pr.x + dir * 11.5,
+                        pr.y,
+                        2.1,
+                        with_alpha(hex_color("#bae6fd"), alpha * 0.92),
+                    );
+                    draw_tapered_lance(
+                        &mut pixmap,
+                        ss,
+                        pr.x - dir * 14.0,
+                        pr.y,
+                        pr.x + dir * 12.0,
+                        pr.y,
+                        1.1,
+                        with_alpha(Color::WHITE, alpha),
+                    );
+                    for (off, rad_m, op) in [(6.0, 1.05, 0.85), (14.0, 1.45, 0.55)] {
+                        draw_ellipse_stroke(
+                            &mut pixmap,
+                            ss,
+                            pr.x - dir * off,
+                            pr.y,
+                            1.9,
+                            pr.r * rad_m,
+                            1.1,
+                            with_alpha(hex_color("#e0f2fe"), alpha * op),
+                        );
+                    }
+                    draw_4pt_star(
+                        &mut pixmap,
+                        ss,
+                        pr.x + dir * 9.5,
+                        pr.y,
+                        4.2,
+                        with_alpha(Color::WHITE, alpha),
+                    );
+                }
             }
         }
 
@@ -1894,7 +2419,8 @@ impl ChibiEngine {
             1 => 104.0,
             2 => 136.0,
             3 => 160.0,
-            _ => 184.0,
+            4 => 184.0,
+            _ => 204.0,
         } + scale_extra;
         (70.0, h)
     }
@@ -2069,6 +2595,9 @@ impl ChibiEngine {
         }
 
         // 3. Ensure runtimes exist & step free-roaming vertical crossing physics
+        if self.mail_hold_event.is_some() {
+            self.mail_sync_timer += dt;
+        }
         let total = actors.len();
         let attentive_drag = self.gaze_target.map(|(_, _, att)| att).unwrap_or(false);
         for (idx, spec) in actors.iter().enumerate() {
@@ -2131,21 +2660,29 @@ impl ChibiEngine {
                     }
                 }
 
-                if let Some((ev, rem)) = rt.wt_event_fx {
-                    let next_rem = rem - dt;
-                    if next_rem <= 0.0 {
-                        rt.wt_event_fx = None;
-                    } else {
-                        rt.wt_event_fx = Some((ev, next_rem));
-                    }
-                }
-
-                if attentive_drag {
-                    // Hover attentively in formation when user drags a file toward the side capsule
+                if let Some(hold_ev) = self.mail_hold_event {
+                    rt.wt_event_fx = Some((hold_ev, 1.0));
+                    rt.timer = self.mail_sync_timer;
                     let slot_y = (0.14 + 0.72 * (idx as f32 + 0.5) / total.max(1) as f32).clamp(0.10, 0.90);
                     rt.wt_target_y = slot_y;
                     rt.wt_target_x = 0.50;
+                    rt.wt_flip = false;
                 } else {
+                    if let Some((ev, rem)) = rt.wt_event_fx {
+                        let next_rem = rem - dt;
+                        if next_rem <= 0.0 {
+                            rt.wt_event_fx = None;
+                        } else {
+                            rt.wt_event_fx = Some((ev, next_rem));
+                        }
+                    }
+
+                    if attentive_drag {
+                        // Hover attentively in formation when user drags a file toward the side capsule
+                        let slot_y = (0.14 + 0.72 * (idx as f32 + 0.5) / total.max(1) as f32).clamp(0.10, 0.90);
+                        rt.wt_target_y = slot_y;
+                        rt.wt_target_x = 0.50;
+                    } else {
                     rt.wt_timer -= dt * (0.9 + turbo * 0.95);
                     if rt.wt_timer <= 0.0 {
                         rt.wt_timer = self.rng.range(1.6, 3.3);
@@ -2182,6 +2719,7 @@ impl ChibiEngine {
                             rt.wt_spin = dir * std::f32::consts::TAU;
                         }
                     }
+                }
                 }
 
                 let spring = 2.2 + speed_factor * 1.15 + idx as f32 * 0.14;
@@ -2262,13 +2800,26 @@ impl ChibiEngine {
             };
             let cx = 14.0 + rt.wt_x * (css_w - 28.0).max(8.0);
             let cy = 18.0 + rt.wt_y * (css_h - 36.0).max(16.0);
-            let mut flip = rt.wt_flip;
-            if let Some((gx, _, _)) = self.gaze_target {
-                let dx = gx - cx;
-                if dx.abs() > 8.0 {
-                    flip = dx < 0.0;
+            let mut flip = if self.mail_hold_event.is_some() {
+                false
+            } else {
+                rt.wt_flip
+            };
+            if self.mail_hold_event.is_none() {
+                if let Some((gx, _, _)) = self.gaze_target {
+                    let dx = gx - cx;
+                    if dx.abs() > 8.0 {
+                        flip = dx < 0.0;
+                    }
                 }
             }
+            let icons = AppIconSet {
+                feishu: &self.feishu_icon,
+                wechat: &self.wechat_icon,
+                active_override: self.active_override_icon(),
+                active_app: self.mail_app_kind,
+                accent: hex_color(&self.mail_accent_hex),
+            };
             draw_wind_tunnel_actor(
                 &mut pixmap,
                 ss,
@@ -2282,6 +2833,7 @@ impl ChibiEngine {
                 settings.fx.particles,
                 self.wind_dir,
                 turbo,
+                icons,
             );
         }
 
@@ -2305,6 +2857,7 @@ fn draw_wind_tunnel_actor(
     particles_on: bool,
     wind_dir: f32,
     turbo: f32,
+    icons: AppIconSet<'_>,
 ) {
     let scale = draw_h / 31.0;
 
@@ -2417,6 +2970,7 @@ fn draw_wind_tunnel_actor(
                     far_knee,
                     spec.far_leg,
                     spec.far_boot,
+                    spec.style,
                 );
                 draw_articulated_leg(
                     pixmap,
@@ -2432,6 +2986,7 @@ fn draw_wind_tunnel_actor(
                     near_knee,
                     spec.leg_color,
                     spec.boot,
+                    spec.style,
                 );
 
                 let px_w = up.pixmap.width() as f32;
@@ -2538,6 +3093,80 @@ fn draw_wind_tunnel_actor(
                 1.6,
                 with_alpha(hex_color("#fbbf24"), env),
             );
+        } else if ev == ChibiEvent::MailFeishu || ev == ChibiEvent::MailWeChat {
+            let icon_pm = icons.for_app(if ev == ChibiEvent::MailWeChat {
+                MsgAppKind::WeChat
+            } else {
+                icons.active_app
+            });
+            let bob = (rt.timer * 6.5).sin() * 2.2 * scale;
+            draw_app_icon_prop(
+                pixmap,
+                ss,
+                icon_pm,
+                cx + 12.0 * scale,
+                cy - draw_h * 0.25 + bob,
+                11.5 * scale,
+                (rt.timer * 4.0).sin() * 0.16,
+                env,
+            );
+        } else if ev == ChibiEvent::MailVip {
+            let pulse = 0.85 + 0.22 * (rt.timer * 14.0).sin().abs();
+            draw_vip_exclaim_badge(
+                pixmap,
+                ss,
+                cx,
+                (cy - draw_h * 0.62).max(7.0),
+                scale * pulse,
+                env,
+            );
+            draw_app_icon_prop(
+                pixmap,
+                ss,
+                icons.for_app(icons.active_app),
+                cx + 12.0 * scale,
+                cy - draw_h * 0.18,
+                10.5 * scale,
+                (rt.timer * 12.0).sin() * 0.18,
+                env,
+            );
+        } else if ev == ChibiEvent::MailSpam {
+            for k in 0..2 {
+                let u = (rt.timer * 1.15 + k as f32 * 0.5).fract();
+                let ex = cx + ((k as f32 * 2.7 + rt.timer * 3.5).sin()) * 11.0 * scale;
+                let ey = cy - draw_h * 0.75 + u * draw_h * 1.45;
+                draw_app_icon_prop(
+                    pixmap,
+                    ss,
+                    icons.for_app(icons.active_app),
+                    ex,
+                    ey,
+                    9.5 * scale,
+                    rt.timer * 5.0 + k as f32,
+                    (1.0 - (u - 0.5).abs() * 1.8).clamp(0.0, 1.0) * env,
+                );
+            }
+            draw_4pt_star(
+                pixmap,
+                ss,
+                cx + (rt.timer * 7.0).cos() * 8.0 * scale,
+                (cy - draw_h * 0.54).max(5.0),
+                2.4 * scale,
+                with_alpha(hex_color("#fde047"), env),
+            );
+        } else if ev == ChibiEvent::MailReplySent {
+            let u = ((2.2 - rem) / 2.2).clamp(0.0, 1.0);
+            let ey = (cy - draw_h * 0.2 - u * 48.0).max(4.0);
+            draw_app_icon_prop(
+                pixmap,
+                ss,
+                icons.for_app(icons.active_app),
+                cx + (u * 6.0).sin() * 5.0,
+                ey,
+                11.0 * scale,
+                -0.25,
+                (1.0 - u * 0.85).clamp(0.0, 1.0),
+            );
         }
     }
 }
@@ -2550,6 +3179,8 @@ fn preview_action_for(spec: &PreviewSpec, actor_id: &str) -> Option<(ActorAction
             "builtin:roxy" => (ActorAction::RoxyCumulonimbus, 3.0),
             "builtin:rudeus" => (ActorAction::RudeusStoneCannon, 2.8),
             "builtin:eris" => (ActorAction::ErisSwordOfLight, 2.6),
+            "builtin:frieren" => (ActorAction::FrierenZoltraak, 2.8),
+            "builtin:lanyangyang" => (ActorAction::LanNapCloud, 3.2),
             _ => (ActorAction::Sprint, 2.6),
         }),
         PreviewSpec::ActorExclusive(target_id, act, dur) => {
@@ -2568,6 +3199,8 @@ fn initial_action_for(style: LoreStyle) -> ActorAction {
         LoreStyle::Roxy => ActorAction::RoxyCumulonimbus,
         LoreStyle::Rudeus => ActorAction::RudeusStoneCannon,
         LoreStyle::Eris => ActorAction::ErisSwordOfLight,
+        LoreStyle::Frieren => ActorAction::FrierenFlowerField,
+        LoreStyle::LanYangyang => ActorAction::LanHappyBounce,
         LoreStyle::GenericSword => ActorAction::ErisMadDogCombo,
         LoreStyle::GenericMage => ActorAction::RoxyChantCircle,
         LoreStyle::GenericGeneral => ActorAction::Run,
@@ -2618,6 +3251,22 @@ fn pick_next_action(style: LoreStyle, prev: ActorAction, rng: &mut Rng) -> (Acto
                 (ActorAction::ErisFierceTsundere, 12.0, 1.8, 2.5),
             ]);
         }
+        LoreStyle::Frieren => {
+            pool.extend_from_slice(&[
+                (ActorAction::FrierenZoltraak, 18.0, 2.2, 3.0),
+                (ActorAction::FrierenFlowerField, 16.0, 2.6, 3.6),
+                (ActorAction::FrierenMimic, 14.0, 2.4, 3.2),
+                (ActorAction::FrierenSleepy, 14.0, 2.6, 3.6),
+            ]);
+        }
+        LoreStyle::LanYangyang => {
+            pool.extend_from_slice(&[
+                (ActorAction::LanNapCloud, 17.0, 2.6, 3.6),
+                (ActorAction::LanSnackFeast, 17.0, 2.4, 3.2),
+                (ActorAction::LanPanicRun, 14.0, 2.0, 2.8),
+                (ActorAction::LanHappyBounce, 15.0, 2.0, 2.8),
+            ]);
+        }
         LoreStyle::GenericSword => {
             pool.extend_from_slice(&[
                 (ActorAction::ErisSwordOfLight, 16.0, 1.9, 2.6),
@@ -2663,6 +3312,7 @@ fn draw_actor(
     anim_on: bool,
     is_dark: bool,
     compact: bool,
+    icons: AppIconSet<'_>,
 ) {
     let scale = draw_h / 31.0;
     let progress = (rt.timer / rt.duration.max(0.1)).clamp(0.0, 1.0);
@@ -2781,7 +3431,8 @@ fn draw_actor(
                     1.0
                 };
                 let breathe = (rt.timer * 2.6).sin();
-                squat_drop = 4.6 * k * scale;
+                let drop_fac = if spec.style == LoreStyle::LanYangyang { 2.4 } else { 4.6 };
+                squat_drop = drop_fac * k * scale;
                 scale_y = 1.0 - 0.08 * k + breathe * 0.03;
                 scale_x = 1.0 + 0.08 * k - breathe * 0.02;
                 lean = -0.02 * k + breathe * 0.025;
@@ -2800,6 +3451,89 @@ fn draw_actor(
                 lean = (rt.timer * 5.0).sin() * 0.08;
                 far_hip = -0.22 * arc;
                 near_hip = 0.26 * arc;
+            }
+            ActorAction::MailCarryFeishu | ActorAction::MailCarryWeChat => {
+                // Cheerful mail-delivery rhythmic hop + curious leaning wave!
+                let cyc = (progress * 4.0).fract();
+                let arc = (cyc * std::f32::consts::PI).sin();
+                jump_y = arc * 5.6 * scale;
+                scale_y = 1.0 + arc * 0.06;
+                scale_x = 1.0 - arc * 0.04;
+                lean = (rt.timer * 6.2).sin() * 0.11;
+                lunge_x = (rt.timer * 3.1).sin() * 1.8 * scale;
+                far_hip = -0.26 * arc;
+                near_hip = 0.30 * arc;
+            }
+            ActorAction::MailVipShock => {
+                // Full-squad synchronized "cat-startled" high jump with splayed legs + squash landing!
+                let cyc = (progress * 3.0).fract();
+                if cyc < 0.14 {
+                    let s = cyc / 0.14;
+                    squat_drop = 2.6 * s * scale;
+                    scale_y = 1.0 - 0.14 * s;
+                    scale_x = 1.0 + 0.14 * s;
+                } else if cyc < 0.72 {
+                    let air = (cyc - 0.14) / 0.58;
+                    let arc = (air * std::f32::consts::PI).sin();
+                    jump_y = arc * 9.8 * scale;
+                    scale_y = 1.0 + 0.09 * arc;
+                    scale_x = 1.0 - 0.07 * arc;
+                    lean = (rt.timer * 18.0).sin() * 0.14;
+                    far_hip = -0.52 * arc;
+                    far_knee = 0.25 * arc;
+                    near_hip = 0.56 * arc;
+                    near_knee = 0.22 * arc;
+                } else {
+                    let land = (cyc - 0.72) / 0.28;
+                    let sq = (land * std::f32::consts::PI).sin();
+                    squat_drop = 2.8 * sq * scale;
+                    scale_y = 1.0 - 0.12 * sq;
+                    scale_x = 1.0 + 0.12 * sq;
+                }
+            }
+            ActorAction::MailSpamDodge => {
+                // Hilarious panic side-to-side dodging & dizzy tumbling under falling envelope rain!
+                let dodge = (rt.timer * 10.5).sin();
+                let duck = (rt.timer * 7.2).cos().abs();
+                lunge_x = dodge * 5.4 * scale;
+                squat_drop = duck * 3.4 * scale;
+                jump_y = (1.0 - duck) * 3.2 * scale;
+                // Comic dizzy wobble + synchronized full-squad 360° tumble!
+                let dizzy_spin = if (0.36..=0.72).contains(&progress) {
+                    let sp = (progress - 0.36) / 0.36;
+                    sp * std::f32::consts::TAU
+                } else {
+                    dodge * 0.30
+                };
+                lean = dizzy_spin;
+                scale_y = 1.0 - duck * 0.08;
+                scale_x = 1.0 + duck * 0.08;
+                far_hip = dodge * 0.45;
+                near_hip = -dodge * 0.45;
+                far_knee = 0.35;
+                near_knee = 0.35;
+            }
+            ActorAction::MailThrowReply => {
+                // Wind-up lean back -> energetic forward toss hop -> joyful wave!
+                if progress < 0.28 {
+                    let k = progress / 0.28;
+                    lean = -0.26 * k;
+                    lunge_x = -2.8 * k * scale;
+                    squat_drop = 1.6 * k * scale;
+                } else if progress < 0.58 {
+                    let k = (progress - 0.28) / 0.30;
+                    let arc = (k * std::f32::consts::PI).sin();
+                    lean = 0.24 * arc;
+                    lunge_x = 4.8 * arc * scale;
+                    jump_y = 6.2 * arc * scale;
+                    far_hip = -0.35 * arc;
+                    near_hip = 0.42 * arc;
+                } else {
+                    let k = (progress - 0.58) / 0.42;
+                    let hop = (k * std::f32::consts::PI * 2.0).sin().abs();
+                    jump_y = hop * 3.2 * scale;
+                    lean = (rt.timer * 8.0).sin() * 0.08;
+                }
             }
             // === SYLPHIETTE (FITZ) ===
             ActorAction::SylphyWindGlide => {
@@ -3065,6 +3799,132 @@ fn draw_actor(
                 near_hip = 0.28 * stomp;
                 near_knee = 0.45 * stomp;
             }
+            // === FRIEREN (GREAT MAGE OF BEYOND JOURNEY'S END) ===
+            ActorAction::FrierenZoltraak => {
+                // Calm levitating cast stance -> crisp crisp mana-lance recoil!
+                let hover = (rt.timer * 3.8).sin();
+                if progress < 0.36 {
+                    let c = (progress / 0.36).clamp(0.0, 1.0);
+                    jump_y = (2.4 + c * 2.2 + hover * 0.8) * scale;
+                    lean = -0.03 + c * 0.06;
+                    scale_y = 1.0 + 0.03 * c;
+                } else {
+                    let rec = (1.0 - ((progress - 0.36) / 0.34).min(1.0)).powi(2);
+                    jump_y = (3.4 + hover * 0.9) * scale;
+                    lean = -0.14 * rec;
+                    lunge_x = -3.2 * rec * scale;
+                }
+                far_hip = -0.16;
+                far_knee = 0.18;
+                near_hip = 0.14;
+                near_knee = 0.16;
+            }
+            ActorAction::FrierenFlowerField => {
+                // Serene contented sway as a pastel meadow blooms around her!
+                let sway = (rt.timer * 2.8).sin();
+                jump_y = (1.4 + sway.abs() * 1.1) * scale;
+                lean = sway * 0.05;
+                scale_y = 1.0 + sway.abs() * 0.025;
+                far_hip = -0.10;
+                near_hip = 0.12;
+            }
+            ActorAction::FrierenMimic => {
+                // Iconic "It's dark! It's scary!" mimic bite — leaning forward & kicking legs frantically!
+                let kick = (rt.timer * 18.0).sin();
+                let tug = (rt.timer * 11.0).sin();
+                lunge_x = (3.4 + tug * 1.4) * scale;
+                jump_y = (2.2 + kick.abs() * 1.4) * scale;
+                lean = 0.24 + tug * 0.07;
+                scale_x = 1.04;
+                scale_y = 0.96;
+                far_hip = -0.65 + kick * 0.55;
+                far_knee = 0.45 + (-kick).max(0.0) * 0.5;
+                near_hip = -0.65 - kick * 0.55;
+                near_knee = 0.45 + kick.max(0.0) * 0.5;
+            }
+            ActorAction::FrierenSleepy => {
+                // Oversleeping thousand-year elf drowsy slouch & gentle head-nod
+                let k = if progress < 0.15 {
+                    progress / 0.15
+                } else if progress > 0.85 {
+                    (1.0 - progress) / 0.15
+                } else {
+                    1.0
+                };
+                let nod = (rt.timer * 2.1).sin();
+                squat_drop = 4.2 * k * scale;
+                scale_y = 1.0 - 0.07 * k + nod * 0.025;
+                scale_x = 1.0 + 0.07 * k - nod * 0.02;
+                lean = 0.06 * k + nod * 0.06;
+                far_hip = 0.68 * k;
+                far_knee = 1.02 * k;
+                near_hip = 0.74 * k;
+                near_knee = 0.96 * k;
+            }
+            // === LAN YANGYANG (LAZY SHEEP OF GOAT VILLAGE) ===
+            ActorAction::LanNapCloud => {
+                // Drifting lazily atop a fluffy cloud cushion!
+                let env = (progress * std::f32::consts::PI).sin().powf(0.35);
+                let bob = (rt.timer * 2.5).sin();
+                jump_y = (5.4 + bob * 1.5) * env * scale;
+                lean = -0.10 * env + bob * 0.035;
+                scale_y = 1.0 - 0.03 * env + bob * 0.025;
+                scale_x = 1.0 + 0.04 * env;
+                far_hip = -0.18 + bob * 0.12;
+                far_knee = 0.42;
+                near_hip = 0.22 - bob * 0.12;
+                near_knee = 0.42;
+            }
+            ActorAction::LanSnackFeast => {
+                // Happy nom-nom bouncing while feasting on grass cake & lollipop!
+                let chomp = (rt.timer * 8.4).sin().abs();
+                let wiggle = (rt.timer * 4.2).sin();
+                jump_y = chomp * 3.8 * scale;
+                scale_y = 1.0 + chomp * 0.07 - (1.0 - chomp) * 0.05;
+                scale_x = 1.0 - chomp * 0.05 + (1.0 - chomp) * 0.06;
+                lean = wiggle * 0.09;
+                far_hip = -0.22 * chomp;
+                near_hip = 0.28 * chomp;
+            }
+            ActorAction::LanPanicRun => {
+                // "Wolffy is coming!" frantic high-speed comic cartoon panic sprint!
+                let s = rt.phase.sin();
+                let s2 = (rt.phase + std::f32::consts::PI).sin();
+                jump_y = (rt.phase * 2.0).sin().abs() * 3.8 * scale;
+                lean = 0.16 + (rt.timer * 22.0).sin() * 0.05;
+                scale_x = 1.08;
+                scale_y = 0.93;
+                far_hip = s2 * 1.05;
+                far_knee = (-s2).max(0.0) * 1.0 + 0.22;
+                near_hip = s * 1.05;
+                near_knee = (-s).max(0.0) * 1.0 + 0.22;
+            }
+            ActorAction::LanHappyBounce => {
+                // Super buoyant ice-cream swirl joy hops with snappy squash-and-stretch!
+                let cyc = (progress * 3.0).fract();
+                if cyc < 0.18 {
+                    let k = cyc / 0.18;
+                    squat_drop = 2.4 * k * scale;
+                    scale_y = 1.0 - 0.16 * k;
+                    scale_x = 1.0 + 0.15 * k;
+                } else if cyc < 0.82 {
+                    let u = (cyc - 0.18) / 0.64;
+                    let arc = 4.0 * u * (1.0 - u);
+                    jump_y = arc * 10.2 * scale;
+                    scale_y = 1.0 + 0.11 * arc;
+                    scale_x = 1.0 - 0.08 * arc;
+                    lean = (u - 0.5) * 0.16;
+                    far_hip = -0.48 * arc;
+                    far_knee = 0.78 * arc;
+                    near_hip = 0.52 * arc;
+                    near_knee = 0.78 * arc;
+                } else {
+                    let k = 1.0 - (cyc - 0.82) / 0.18;
+                    squat_drop = 2.0 * k * scale;
+                    scale_y = 1.0 - 0.12 * k;
+                    scale_x = 1.0 + 0.11 * k;
+                }
+            }
             ActorAction::Wave => {
                 let w = (rt.timer * 5.2).sin();
                 let bounce = (rt.timer * 5.2).sin().abs();
@@ -3080,9 +3940,9 @@ fn draw_actor(
 
     // Apply upright posture compensation so forward-pitched base running sprites stand tall & straight!
     let upright_factor = match action {
-        ActorAction::Sprint | ActorAction::DashSlide => 0.18,
+        ActorAction::Sprint | ActorAction::DashSlide | ActorAction::LanPanicRun => 0.18,
         ActorAction::Run | ActorAction::SylphyWindGlide => 0.52,
-        ActorAction::ErisSwordOfLight => 0.30,
+        ActorAction::ErisSwordOfLight | ActorAction::FrierenMimic => 0.30,
         ActorAction::ErisMadDogCombo => 0.32,
         _ => 1.0,
     };
@@ -3129,6 +3989,21 @@ fn draw_actor(
             }
             ActorAction::ErisSwordOfLight if (0.40..=0.86).contains(&progress) => {
                 draw_eris_sword_of_light_trail_bg(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::FrierenZoltraak => {
+                draw_frieren_zoltraak_bg_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer, dir_sign);
+            }
+            ActorAction::FrierenFlowerField => {
+                draw_frieren_flower_field_bg_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer);
+            }
+            ActorAction::FrierenSleepy => {
+                draw_frieren_sleepy_bg_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::LanNapCloud => {
+                draw_lan_nap_cloud_bg_fx(pixmap, ss, draw_x, bottom_y - jump_y * 0.72, draw_h, rt.timer);
+            }
+            ActorAction::LanPanicRun => {
+                draw_lan_panic_run_bg_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign, is_dark);
             }
             ActorAction::Sprint => {
                 // Crisp tapered aerodynamic speed-lances trailing behind!
@@ -3182,6 +4057,22 @@ fn draw_actor(
                         (1.8 + u * 2.2) * scale,
                         1.1,
                         with_alpha(hex_color("#38bdf8"), (1.0 - u) * 0.72),
+                    );
+                }
+            }
+            ActorAction::MailVipShock => {
+                let u1 = (rt.timer * 1.8).fract();
+                let u2 = (rt.timer * 1.8 + 0.5).fract();
+                for u in [u1, u2] {
+                    draw_ellipse_stroke(
+                        pixmap,
+                        ss,
+                        draw_x,
+                        bottom_y - 0.6,
+                        (6.5 + u * 12.5) * scale,
+                        (1.6 + u * 2.6) * scale,
+                        1.25,
+                        with_alpha(hex_color("#fb7185"), (1.0 - u) * 0.82),
                     );
                 }
             }
@@ -3354,6 +4245,7 @@ fn draw_actor(
                         far_knee,
                         spec.far_leg,
                         spec.far_boot,
+                        spec.style,
                     );
                     draw_articulated_leg(
                         pixmap,
@@ -3369,6 +4261,7 @@ fn draw_actor(
                         near_knee,
                         spec.leg_color,
                         spec.boot,
+                        spec.style,
                     );
 
                     // Upper body pivoted smoothly around hip
@@ -3411,9 +4304,16 @@ fn draw_actor(
             row_cast,
         } => {
             let (row, count) = match action {
-                ActorAction::Hop | ActorAction::RudeusEarthPillar => *row_jump,
-                ActorAction::Wave | ActorAction::SitRest | ActorAction::RoxyHatBlink => *row_idle,
-                ActorAction::Run | ActorAction::Sprint | ActorAction::DashSlide => *row_run,
+                ActorAction::Hop | ActorAction::RudeusEarthPillar | ActorAction::LanHappyBounce => *row_jump,
+                ActorAction::Wave
+                | ActorAction::SitRest
+                | ActorAction::RoxyHatBlink
+                | ActorAction::FrierenSleepy
+                | ActorAction::LanNapCloud => *row_idle,
+                ActorAction::Run
+                | ActorAction::Sprint
+                | ActorAction::DashSlide
+                | ActorAction::LanPanicRun => *row_run,
                 _ => *row_cast,
             };
             let col = if anim_on && count > 1 {
@@ -3478,6 +4378,21 @@ fn draw_actor(
             ActorAction::DrinkWater => {
                 draw_drink_water_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
             }
+            ActorAction::MailCarryFeishu => {
+                draw_mail_carry_fx(pixmap, ss, icons.for_app(MsgAppKind::Feishu), draw_x, bottom_y, draw_h, rt.timer, dir_sign, icons.accent);
+            }
+            ActorAction::MailCarryWeChat => {
+                draw_mail_carry_fx(pixmap, ss, icons.for_app(MsgAppKind::WeChat), draw_x, bottom_y, draw_h, rt.timer, dir_sign, icons.accent);
+            }
+            ActorAction::MailVipShock => {
+                draw_mail_vip_shock_fx(pixmap, ss, icons.for_app(icons.active_app), draw_x, bottom_y - jump_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::MailSpamDodge => {
+                draw_mail_spam_dodge_fx(pixmap, ss, icons.for_app(icons.active_app), draw_x, bottom_y, draw_h, rt.timer);
+            }
+            ActorAction::MailThrowReply => {
+                draw_mail_throw_reply_fx(pixmap, ss, icons.for_app(icons.active_app), draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
             ActorAction::SylphyWindGlide => {
                 draw_sylphy_wind_glide_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
             }
@@ -3530,6 +4445,30 @@ fn draw_actor(
             }
             ActorAction::ErisFierceTsundere => {
                 draw_eris_tsundere_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign);
+            }
+            ActorAction::FrierenZoltraak => {
+                draw_frieren_zoltraak_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer, dir_sign);
+            }
+            ActorAction::FrierenFlowerField => {
+                draw_frieren_flower_field_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer);
+            }
+            ActorAction::FrierenMimic => {
+                draw_frieren_mimic_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::FrierenSleepy => {
+                draw_frieren_sleepy_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer, dir_sign);
+            }
+            ActorAction::LanNapCloud => {
+                draw_lan_nap_cloud_fg_fx(pixmap, ss, draw_x, bottom_y - jump_y, draw_h, progress, rt.timer, dir_sign);
+            }
+            ActorAction::LanSnackFeast => {
+                draw_lan_snack_feast_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::LanPanicRun => {
+                draw_lan_panic_run_fg_fx(pixmap, ss, draw_x, bottom_y, draw_h, rt.timer, dir_sign);
+            }
+            ActorAction::LanHappyBounce => {
+                draw_lan_happy_bounce_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, rt.timer);
             }
             ActorAction::SitRest => {
                 draw_sit_zzz_fx(pixmap, ss, draw_x, bottom_y, draw_h, progress, dir_sign, spec.glow);
@@ -3808,6 +4747,384 @@ fn draw_drink_water_fx(
     let s_a = 0.55 + 0.45 * (timer * 5.0).sin().abs();
     draw_4pt_star(pixmap, ss, dx + r * 1.25, dy - r * 0.8, 2.3 * scale, with_alpha(hex_color("#bae6fd"), s_a));
     draw_4pt_star(pixmap, ss, cx - dir * 10.0 * scale, (bottom_y - draw_h * 0.85 - bob).max(5.0), 2.1 * scale, with_alpha(hex_color("#34d399"), s_a));
+}
+
+#[derive(Clone, Copy)]
+struct AppIconSet<'a> {
+    feishu: &'a Pixmap,
+    wechat: &'a Pixmap,
+    active_override: Option<&'a Pixmap>,
+    active_app: MsgAppKind,
+    accent: Color,
+}
+
+impl<'a> AppIconSet<'a> {
+    fn for_app(&self, app: MsgAppKind) -> &'a Pixmap {
+        if let Some(ov) = self.active_override {
+            return ov;
+        }
+        match app {
+            MsgAppKind::WeChat => self.wechat,
+            _ => self.feishu,
+        }
+    }
+}
+
+fn premul_extracted_icon(ext: &ledge_win32::icon::ExtractedIcon) -> Option<Pixmap> {
+    let mut pm = Pixmap::new(ext.width, ext.height)?;
+    let dst = pm.data_mut();
+    for (s, d) in ext.rgba.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        let a = s[3] as u16;
+        d[0] = ((s[0] as u16 * a + 127) / 255) as u8;
+        d[1] = ((s[1] as u16 * a + 127) / 255) as u8;
+        d[2] = ((s[2] as u16 * a + 127) / 255) as u8;
+        d[3] = s[3];
+    }
+    Some(pm)
+}
+
+fn load_or_render_source_icon(
+    app_id: &str,
+    process_hints: &[String],
+    accent_hex: &str,
+) -> (Pixmap, bool) {
+    if let Some(ext) = ledge_win32::icon::extract_app_icon_for_source(app_id, process_hints, 64) {
+        if let Some(pm) = premul_extracted_icon(&ext) {
+            return (pm, true);
+        }
+    }
+    // Crisp fallback envelope tile in the app's accent color (used for chibi props when .exe isn't installed locally)
+    let mut pm = Pixmap::new(64, 64).unwrap();
+    let accent = hex_color(if accent_hex.is_empty() { "#38bdf8" } else { accent_hex });
+    fill_rounded_square(&mut pm, 4.0, 4.0, 56.0, 56.0, 14.0, accent);
+    fill_rounded_square(&mut pm, 13.0, 19.0, 38.0, 26.0, 5.0, Color::WHITE);
+    let mut pb = PathBuilder::new();
+    pb.move_to(15.0, 21.0);
+    pb.line_to(32.0, 34.0);
+    pb.line_to(49.0, 21.0);
+    stroke_path(&mut pm, 1.0, &pb, 3.2, accent);
+    (pm, false)
+}
+
+fn load_or_render_app_icon(app: MsgAppKind) -> Pixmap {
+    if let Some(ext) = ledge_win32::icon::extract_installed_app_icon(app, 64) {
+        if let Some(pm) = premul_extracted_icon(&ext) {
+            return pm;
+        }
+    }
+    match app {
+        MsgAppKind::WeChat => render_fallback_wechat_icon(),
+        _ => render_fallback_feishu_icon(),
+    }
+}
+
+fn fill_rounded_square(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.quad_to(x + w, y, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.quad_to(x + w, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.quad_to(x, y + h, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    fill_path(pixmap, 1.0, &pb, color);
+}
+
+fn render_fallback_feishu_icon() -> Pixmap {
+    let mut pm = Pixmap::new(64, 64).unwrap();
+    fill_rounded_square(&mut pm, 3.0, 3.0, 58.0, 58.0, 14.0, hex_color("#ffffff"));
+    // Iconic Feishu blue/cyan layered wing mark
+    let mut wing1 = PathBuilder::new();
+    wing1.move_to(14.0, 18.0);
+    wing1.line_to(35.0, 29.0);
+    wing1.line_to(26.0, 44.0);
+    wing1.line_to(16.0, 32.0);
+    wing1.close();
+    fill_path(&mut pm, 1.0, &wing1, hex_color("#00d6b9"));
+
+    let mut wing2 = PathBuilder::new();
+    wing2.move_to(50.0, 22.0);
+    wing2.line_to(34.0, 33.0);
+    wing2.line_to(25.0, 47.0);
+    wing2.line_to(48.0, 39.0);
+    wing2.close();
+    fill_path(&mut pm, 1.0, &wing2, hex_color("#3370ff"));
+
+    let mut wing3 = PathBuilder::new();
+    wing3.move_to(21.0, 16.0);
+    wing3.line_to(45.0, 23.0);
+    wing3.line_to(33.0, 34.0);
+    wing3.close();
+    fill_path(&mut pm, 1.0, &wing3, hex_color("#1456f0"));
+    pm
+}
+
+fn render_fallback_wechat_icon() -> Pixmap {
+    let mut pm = Pixmap::new(64, 64).unwrap();
+    fill_rounded_square(&mut pm, 3.0, 3.0, 58.0, 58.0, 14.0, hex_color("#07c160"));
+    // Iconic WeChat dual overlapping chat bubbles
+    draw_ellipse_fill(&mut pm, 1.0, 26.0, 27.0, 15.0, 12.0, Color::WHITE);
+    draw_ellipse_fill(&mut pm, 1.0, 40.0, 38.0, 13.0, 10.5, hex_color("#e6fff0"));
+    draw_circle_fill(&mut pm, 1.0, 21.0, 25.0, 2.2, hex_color("#07c160"));
+    draw_circle_fill(&mut pm, 1.0, 30.5, 25.0, 2.2, hex_color("#07c160"));
+    draw_circle_fill(&mut pm, 1.0, 36.0, 37.0, 1.9, hex_color("#07c160"));
+    draw_circle_fill(&mut pm, 1.0, 44.0, 37.0, 1.9, hex_color("#07c160"));
+    pm
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_app_icon_prop(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    icon_pm: &Pixmap,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    rot_rad: f32,
+    alpha: f32,
+) {
+    if alpha <= 0.02 || size <= 1.0 {
+        return;
+    }
+    // Subtle dark grounding glow so real icons pop cleanly against any island background
+    draw_circle_fill(
+        pixmap,
+        ss,
+        cx,
+        cy + size * 0.08,
+        size * 0.48,
+        with_alpha(Color::BLACK, alpha * 0.24),
+    );
+    let pw = icon_pm.width() as f32;
+    let ph = icon_pm.height() as f32;
+    if pw <= 0.0 || ph <= 0.0 {
+        return;
+    }
+    let sx = size / pw;
+    let sy = size / ph;
+    let ts = Transform::from_translate(-pw * 0.5, -ph * 0.5)
+        .post_scale(sx, sy)
+        .post_rotate(rot_rad.to_degrees())
+        .post_translate(cx, cy)
+        .post_scale(ss, ss);
+    pixmap.draw_pixmap(
+        0,
+        0,
+        icon_pm.as_ref(),
+        &PixmapPaint {
+            opacity: alpha.clamp(0.0, 1.0),
+            blend_mode: tiny_skia::BlendMode::SourceOver,
+            quality: FilterQuality::Bilinear,
+        },
+        ts,
+        None,
+    );
+}
+
+fn draw_vip_exclaim_badge(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    alpha: f32,
+) {
+    if alpha <= 0.02 {
+        return;
+    }
+    let crimson = hex_color("#f43f5e");
+    let gold = hex_color("#fef08a");
+    draw_circle_fill(pixmap, ss, cx, cy, 4.8 * scale, with_alpha(crimson, alpha * 0.92));
+    draw_ellipse_stroke(pixmap, ss, cx, cy, 4.8 * scale, 4.8 * scale, 0.9, with_alpha(gold, alpha * 0.85));
+    // Crisp "!" stem + dot
+    draw_line(
+        pixmap,
+        ss,
+        cx,
+        cy - 2.6 * scale,
+        cx,
+        cy + 0.5 * scale,
+        1.5 * scale,
+        with_alpha(gold, alpha),
+    );
+    draw_circle_fill(pixmap, ss, cx, cy + 2.3 * scale, 0.9 * scale, with_alpha(gold, alpha));
+}
+
+fn is_mail_action(act: ActorAction) -> bool {
+    matches!(
+        act,
+        ActorAction::MailCarryFeishu
+            | ActorAction::MailCarryWeChat
+            | ActorAction::MailVipShock
+            | ActorAction::MailSpamDodge
+            | ActorAction::MailThrowReply
+    )
+}
+
+fn mail_event_action(ev: ChibiEvent) -> Option<(ActorAction, f32)> {
+    match ev {
+        ChibiEvent::MailFeishu => Some((ActorAction::MailCarryFeishu, 3.2)),
+        ChibiEvent::MailWeChat => Some((ActorAction::MailCarryWeChat, 3.2)),
+        ChibiEvent::MailVip => Some((ActorAction::MailVipShock, 2.9)),
+        ChibiEvent::MailSpam => Some((ActorAction::MailSpamDodge, 3.6)),
+        ChibiEvent::MailReplySent => Some((ActorAction::MailThrowReply, 2.2)),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mail_carry_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    icon_pm: &Pixmap,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+    accent: Color,
+) {
+    let scale = draw_h / 31.0;
+    let bob = (timer * 6.0).sin() * 2.0 * scale;
+    // Real Feishu / WeChat app icon held cleanly above-front so faces are NEVER obscured!
+    let ex = cx + dir * 11.5 * scale;
+    let ey = (bottom_y - draw_h * 0.86 + bob).max(7.0);
+    draw_app_icon_prop(
+        pixmap,
+        ss,
+        icon_pm,
+        ex,
+        ey,
+        13.0 * scale,
+        (timer * 5.0).sin() * 0.14,
+        0.99,
+    );
+    let sa = 0.45 + 0.55 * (timer * 6.5).sin().abs();
+    draw_4pt_star(
+        pixmap,
+        ss,
+        ex + dir * 6.2 * scale,
+        (ey - 5.2 * scale).max(3.0),
+        2.0 * scale,
+        with_alpha(accent, sa),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mail_vip_shock_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    icon_pm: &Pixmap,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let pulse = 0.88 + 0.18 * (timer * 14.0).sin().abs();
+    let by = (bottom_y - draw_h * 1.06).max(6.5);
+    draw_vip_exclaim_badge(pixmap, ss, cx, by, scale * pulse, 0.98);
+    // Startled shock rays fanning out on both sides of head
+    let ray_col = with_alpha(hex_color("#fda4af"), 0.85);
+    for side in [-1.0_f32, 1.0] {
+        draw_line(
+            pixmap,
+            ss,
+            cx + side * 7.5 * scale,
+            by + 1.5 * scale,
+            cx + side * 11.2 * scale,
+            by - 1.2 * scale,
+            1.1 * scale,
+            ray_col,
+        );
+    }
+    // Real Feishu / WeChat icon pulsing right in front of each startled character!
+    let ix = cx + dir * 11.8 * scale;
+    let iy = (bottom_y - draw_h * 0.62).max(8.0);
+    draw_app_icon_prop(
+        pixmap,
+        ss,
+        icon_pm,
+        ix,
+        iy,
+        11.2 * scale * (0.94 + 0.09 * (timer * 14.0).sin().abs()),
+        (timer * 16.0).sin() * 0.16,
+        0.98,
+    );
+}
+
+fn draw_mail_spam_dodge_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    icon_pm: &Pixmap,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+) {
+    let scale = draw_h / 31.0;
+    // Rain of tumbling real app icons showering past the dodging squad!
+    for k in 0..2 {
+        let u = (timer * 1.25 + k as f32 * 0.5).fract();
+        let ex = cx + ((k as f32 * 2.0 - 1.0) * 6.5 + (timer * 4.0 + k as f32).sin() * 2.8) * scale;
+        let ey = (bottom_y - draw_h * 1.12 + u * draw_h * 1.08).max(5.5);
+        let a = (u * (1.0 - u) * 4.5).clamp(0.0, 1.0);
+        draw_app_icon_prop(
+            pixmap,
+            ss,
+            icon_pm,
+            ex,
+            ey,
+            9.6 * scale,
+            timer * 5.2 + k as f32 * 2.1,
+            a * 0.96,
+        );
+    }
+    // Orbiting golden dizzy stars above character's head
+    let sy = (bottom_y - draw_h * 0.98).max(5.0);
+    for s in 0..2 {
+        let ang = timer * 7.2 + s as f32 * std::f32::consts::PI;
+        let sx = cx + ang.cos() * 8.5 * scale;
+        let oy = sy + ang.sin() * 2.0 * scale;
+        draw_4pt_star(pixmap, ss, sx, oy, 2.3 * scale, with_alpha(hex_color("#fde047"), 0.92));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mail_throw_reply_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    icon_pm: &Pixmap,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    if progress < 0.36 {
+        // Real app icon held back during wind-up
+        let ex = cx - dir * 8.5 * scale;
+        let ey = (bottom_y - draw_h * 0.68).max(7.0);
+        draw_app_icon_prop(pixmap, ss, icon_pm, ex, ey, 12.2 * scale, -dir * 0.32, 0.99);
+    } else {
+        // Launched forward & upward along a crisp parabolic arc with sparkle trail!
+        let u = ((progress - 0.36) / 0.64).clamp(0.0, 1.0);
+        let ex = cx + dir * (6.0 + u * 36.0) * scale;
+        let ey = (bottom_y - draw_h * 0.68 - (u * 14.0 + (u * std::f32::consts::PI).sin() * 7.0) * scale).max(5.5);
+        let a = (1.0 - u * 0.85).clamp(0.0, 1.0);
+        for t_idx in 1..=3 {
+            let tu = (u - t_idx as f32 * 0.08).max(0.0);
+            let tx = cx + dir * (6.0 + tu * 36.0) * scale;
+            let ty = (bottom_y - draw_h * 0.68 - (tu * 14.0 + (tu * std::f32::consts::PI).sin() * 7.0) * scale).max(5.5);
+            draw_circle_fill(pixmap, ss, tx, ty, (1.8 - t_idx as f32 * 0.35) * scale, with_alpha(hex_color("#7dd3fc"), a * 0.65));
+        }
+        draw_app_icon_prop(pixmap, ss, icon_pm, ex, ey, 11.8 * scale, dir * (0.25 - u * 0.65), a);
+    }
 }
 
 fn draw_sylphy_wind_glide_fx(
@@ -4792,6 +6109,531 @@ fn draw_anger_vein_mark(pixmap: &mut Pixmap, ss: f32, cx: f32, cy: f32, r: f32, 
     }
 }
 
+/* ================= FRIEREN & LAN YANGYANG EXCLUSIVE FX DRAWERS ================= */
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frieren_zoltraak_bg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let fade = (progress * std::f32::consts::PI).sin().powf(0.32);
+    let mx = cx + dir * 4.0 * scale;
+    let my = bottom_y - draw_h * 0.56;
+    let r = (10.5 + (progress * 2.5).min(1.0) * 3.5) * scale;
+    let sky = hex_color("#60a5fa");
+    let ice = hex_color("#e0f2fe");
+
+    // Translucent mana halo behind Frieren
+    draw_circle_fill(pixmap, ss, mx, my, r * 0.92, with_alpha(sky, fade * 0.14));
+    draw_circle_stroke(pixmap, ss, mx, my, r, 1.15 * scale, with_alpha(sky, fade * 0.78));
+    draw_circle_stroke(pixmap, ss, mx, my, r * 0.74, 0.85 * scale, with_alpha(ice, fade * 0.82));
+
+    // Rotating 6-point hexagonal mage sigil
+    let rot = timer * 1.45;
+    for tri in 0..2 {
+        let mut pb = PathBuilder::new();
+        let offset = rot + tri as f32 * (std::f32::consts::PI / 3.0);
+        for v in 0..3 {
+            let a = offset + v as f32 * (std::f32::consts::TAU / 3.0);
+            let vx = mx + a.cos() * r * 0.94;
+            let vy = my + a.sin() * r * 0.94;
+            if v == 0 {
+                pb.move_to(vx, vy);
+            } else {
+                pb.line_to(vx, vy);
+            }
+        }
+        pb.close();
+        stroke_path(pixmap, ss, &pb, 0.9 * scale, with_alpha(ice, fade * 0.78));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frieren_zoltraak_fg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let tip_x = cx + dir * 13.5 * scale;
+    let tip_y = bottom_y - draw_h * 0.56;
+    let sky = hex_color("#93c5fd");
+
+    if progress < 0.36 {
+        // Gathering luminous mana ring in front of crimson-ring staff!
+        let c = (progress / 0.36).clamp(0.0, 1.0);
+        let ry = (3.5 + c * 5.2) * scale;
+        draw_ellipse_stroke(pixmap, ss, tip_x, tip_y, 2.2 * scale, ry, 1.25 * scale, with_alpha(sky, 0.85));
+        draw_circle_fill(pixmap, ss, tip_x, tip_y, (1.6 + c * 2.2) * scale, with_alpha(Color::WHITE, 0.92));
+        draw_4pt_star(pixmap, ss, tip_x, tip_y, (3.2 + c * 3.5) * scale, with_alpha(Color::WHITE, 0.95));
+    } else if progress < 0.74 {
+        // Blazing Zoltraak muzzle flash & concentric casting rings!
+        let u = ((progress - 0.36) / 0.38).clamp(0.0, 1.0);
+        let blast = (1.0 - u).powf(0.45);
+        let beam_len = (16.0 + u * 18.0) * scale;
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            tip_x,
+            tip_y,
+            tip_x + dir * beam_len,
+            tip_y,
+            3.2 * scale * blast,
+            with_alpha(hex_color("#60a5fa"), blast * 0.75),
+        );
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            tip_x,
+            tip_y,
+            tip_x + dir * beam_len * 0.96,
+            tip_y,
+            1.4 * scale * blast,
+            with_alpha(Color::WHITE, blast),
+        );
+        for (off, rad) in [(0.0_f32, 6.2), (5.5, 4.4)] {
+            draw_ellipse_stroke(
+                pixmap,
+                ss,
+                tip_x + dir * off * scale,
+                tip_y,
+                1.8 * scale,
+                rad * scale * (0.85 + 0.15 * (timer * 18.0).sin()),
+                1.2 * scale,
+                with_alpha(hex_color("#e0f2fe"), blast * 0.9),
+            );
+        }
+        draw_4pt_star(pixmap, ss, tip_x, tip_y, 5.2 * scale * blast, with_alpha(Color::WHITE, blast));
+    }
+}
+
+fn draw_frieren_flower_field_bg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+) {
+    let scale = draw_h / 31.0;
+    let grow = (progress * 3.2).min(1.0) * (1.0 - ((progress - 0.84) / 0.16).clamp(0.0, 1.0));
+    if grow <= 0.02 {
+        return;
+    }
+    // Soft verdant meadow patch blooming around Frieren's feet
+    draw_ellipse_fill(
+        pixmap,
+        ss,
+        cx,
+        bottom_y - 0.8 * scale,
+        15.5 * scale * grow,
+        3.2 * scale * grow,
+        with_alpha(hex_color("#34d399"), 0.34 * grow),
+    );
+    let flowers: [(f32, f32, &str); 6] = [
+        (-13.0, 4.2, "#93c5fd"),
+        (-8.2, 6.0, "#f9a8d4"),
+        (-3.5, 3.8, "#fde68a"),
+        (4.2, 5.6, "#93c5fd"),
+        (9.5, 6.4, "#f9a8d4"),
+        (13.5, 4.0, "#fef08a"),
+    ];
+    for (idx, (ox, stem_h, col_hex)) in flowers.iter().enumerate() {
+        let sway = (timer * 2.6 + idx as f32 * 1.1).sin() * 1.1 * scale;
+        let bx = cx + ox * scale;
+        let top_x = bx + sway;
+        let top_y = bottom_y - stem_h * scale * grow;
+        draw_line(
+            pixmap,
+            ss,
+            bx,
+            bottom_y - 0.5,
+            top_x,
+            top_y,
+            1.1 * scale,
+            with_alpha(hex_color("#10b981"), 0.85 * grow),
+        );
+        let pr = 1.65 * scale * grow;
+        let col = with_alpha(hex_color(col_hex), 0.94 * grow);
+        for p in 0..4 {
+            let a = p as f32 * std::f32::consts::FRAC_PI_2 + timer * 0.4;
+            draw_circle_fill(pixmap, ss, top_x + a.cos() * pr * 0.72, top_y + a.sin() * pr * 0.72, pr * 0.62, col);
+        }
+        draw_circle_fill(pixmap, ss, top_x, top_y, pr * 0.48, with_alpha(hex_color("#fef08a"), grow));
+    }
+}
+
+fn draw_frieren_flower_field_fg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+) {
+    let scale = draw_h / 31.0;
+    let grow = (progress * 3.0).min(1.0) * (1.0 - ((progress - 0.85) / 0.15).clamp(0.0, 1.0));
+    if grow <= 0.02 {
+        return;
+    }
+    // Floating Blue-Moon Weed & cherry petals swirling gently around Frieren
+    let cols = [hex_color("#93c5fd"), hex_color("#f9a8d4"), hex_color("#fde68a"), Color::WHITE];
+    for k in 0..4 {
+        let u = (timer * 0.55 + k as f32 * 0.25).fract();
+        let a = (u * std::f32::consts::PI).sin() * grow;
+        let px = cx + ((timer * 2.2 + k as f32 * 1.7).sin() * 11.5) * scale;
+        let py = (bottom_y - draw_h * (0.20 + u * 0.82)).max(4.5);
+        draw_ellipse_fill(pixmap, ss, px, py, 1.8 * scale, 1.05 * scale, with_alpha(cols[k], a * 0.92));
+    }
+    let sa = (0.45 + 0.55 * (timer * 4.5).sin().abs()) * grow;
+    draw_4pt_star(pixmap, ss, cx + 11.0 * scale, (bottom_y - draw_h * 0.90).max(5.0), 2.8 * scale, with_alpha(hex_color("#bae6fd"), sa));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frieren_mimic_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let chomp = (timer * 10.5).sin().abs();
+    // Miniature wooden-and-gold Mimic chest chomping right in front of Frieren!
+    let mx = cx + dir * 13.5 * scale;
+    let my = bottom_y - 6.8 * scale;
+    let w = 11.5 * scale;
+    let h = 8.4 * scale;
+    let wood = hex_color("#7c4a26");
+    let wood_dark = hex_color("#4b2c15");
+    let gold = hex_color("#f59e0b");
+    let gold_hi = hex_color("#fde68a");
+    let dark_mouth = hex_color("#1e1b2e");
+
+    // Chest lower box
+    let mut base_pb = PathBuilder::new();
+    base_pb.move_to(mx - w * 0.5, my);
+    base_pb.line_to(mx + w * 0.5, my);
+    base_pb.line_to(mx + w * 0.46, my + h * 0.72);
+    base_pb.line_to(mx - w * 0.46, my + h * 0.72);
+    base_pb.close();
+    fill_path(pixmap, ss, &base_pb, wood);
+    stroke_path(pixmap, ss, &base_pb, 1.15 * scale, gold);
+
+    // Dark gaping mimic mouth interior
+    let mouth_h = (2.2 + chomp * 2.8) * scale;
+    let mut mouth_pb = PathBuilder::new();
+    mouth_pb.move_to(mx - w * 0.46, my);
+    mouth_pb.line_to(mx + w * 0.46, my);
+    mouth_pb.line_to(mx + w * 0.48, my - mouth_h);
+    mouth_pb.line_to(mx - w * 0.48, my - mouth_h);
+    mouth_pb.close();
+    fill_path(pixmap, ss, &mouth_pb, dark_mouth);
+
+    // Jagged white mimic fangs!
+    for f in 0..4 {
+        let fx = mx - w * 0.34 + f as f32 * (w * 0.22);
+        let mut fang = PathBuilder::new();
+        fang.move_to(fx - 1.1 * scale, my - mouth_h);
+        fang.line_to(fx, my - mouth_h + 2.2 * scale);
+        fang.line_to(fx + 1.1 * scale, my - mouth_h);
+        fang.close();
+        fill_path(pixmap, ss, &fang, Color::WHITE);
+    }
+
+    // Arched treasure chest lid snapping up and down!
+    let lid_y = my - mouth_h;
+    let mut lid_pb = PathBuilder::new();
+    lid_pb.move_to(mx - w * 0.52, lid_y);
+    lid_pb.quad_to(mx, lid_y - 5.2 * scale, mx + w * 0.52, lid_y);
+    lid_pb.close();
+    fill_path(pixmap, ss, &lid_pb, wood_dark);
+    stroke_path(pixmap, ss, &lid_pb, 1.2 * scale, gold);
+    draw_circle_fill(pixmap, ss, mx, my + h * 0.30, 1.35 * scale, gold_hi);
+
+    // Flying blue comic panic sweat droplets behind Frieren ("好黑好可怕！")
+    for k in 0..2 {
+        let u = (timer * 2.2 + k as f32 * 0.5).fract();
+        let sx = cx - dir * (6.5 + u * 8.5) * scale;
+        let sy = (bottom_y - draw_h * (0.72 + k as f32 * 0.16) - u * 4.0 * scale).max(4.5);
+        let a = (1.0 - u) * 0.92;
+        draw_ellipse_fill(pixmap, ss, sx, sy, 1.6 * scale, 1.1 * scale, with_alpha(hex_color("#38bdf8"), a));
+    }
+}
+
+fn draw_frieren_sleepy_bg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+) {
+    let scale = draw_h / 31.0;
+    let pulse = 0.85 + 0.15 * (timer * 2.2).sin();
+    draw_ellipse_fill(
+        pixmap,
+        ss,
+        cx,
+        bottom_y - 0.8 * scale,
+        12.5 * scale * pulse,
+        3.0 * scale,
+        with_alpha(hex_color("#c4b5fd"), 0.24),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_frieren_sleepy_fg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    // Floating dreamy silver-gold crescent moon beside Frieren
+    let mx = cx - dir * 10.5 * scale;
+    let my = (bottom_y - draw_h * 0.88 + (timer * 2.0).sin() * 1.6 * scale).max(6.0);
+    draw_arc_stroke(pixmap, ss, mx, my, 3.2 * scale, 0.55, 4.45, 1.55 * scale, with_alpha(hex_color("#fde68a"), 0.92));
+    // Rising soft lavender-sky "Zzz"
+    draw_sit_zzz_fx(pixmap, ss, cx, bottom_y, draw_h, progress, dir, hex_color("#93c5fd"));
+}
+
+fn draw_lan_nap_cloud_bg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    cloud_y: f32,
+    draw_h: f32,
+    timer: f32,
+) {
+    let scale = draw_h / 31.0;
+    let bob = (timer * 2.5).sin() * 0.8 * scale;
+    let cy = cloud_y - 1.2 * scale + bob;
+    let sky_tint = with_alpha(hex_color("#bae6fd"), 0.85);
+    let white = with_alpha(Color::WHITE, 0.96);
+
+    // Soft sky outline shadow puffs under the white cloud cushion
+    for (ox, oy, r) in [(-8.0_f32, 0.5, 4.3), (0.0, 1.2, 5.4), (8.0, 0.5, 4.3)] {
+        draw_circle_fill(pixmap, ss, cx + ox * scale, cy + oy * scale, r * scale, sky_tint);
+    }
+    for (ox, oy, r) in [(-8.2_f32, -0.4, 3.9), (-3.5, -1.6, 4.4), (3.5, -1.5, 4.4), (8.2, -0.4, 3.9), (0.0, 0.2, 4.8)] {
+        draw_circle_fill(pixmap, ss, cx + ox * scale, cy + oy * scale, r * scale, white);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lan_nap_cloud_fg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    base_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    // Iconic Lan Yangyang swelling translucent cartoon snot bubble (鼻涕泡) right at his black oval nose!
+    let swell = 0.55 + 0.45 * (timer * 2.8).sin();
+    let r = (1.8 + swell * 2.0) * scale;
+    let bx = cx + dir * (2.6 * scale + r * 0.55);
+    let by = (base_y - draw_h * 0.49).max(6.0);
+    draw_circle_fill(pixmap, ss, bx, by, r, with_alpha(hex_color("#e0f2fe"), 0.62));
+    draw_circle_stroke(pixmap, ss, bx, by, r, 1.0 * scale, with_alpha(hex_color("#38bdf8"), 0.88));
+    // Cute glossy highlight dot on the bubble
+    draw_circle_fill(pixmap, ss, bx - r * 0.30, by - r * 0.30, (r * 0.28).max(0.7), with_alpha(Color::WHITE, 0.95));
+
+    // Floating warm golden Zzz
+    draw_sit_zzz_fx(pixmap, ss, cx, base_y, draw_h, progress, -dir, hex_color("#fbbf24"));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lan_snack_feast_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    let bob = (timer * 6.5).sin() * 2.0 * scale;
+
+    // 1. Bouncing mint-and-cream Grass Cake (青草蛋糕) in front of Lan Yangyang!
+    let gx = cx + dir * 11.8 * scale;
+    let gy = (bottom_y - draw_h * 0.62 + bob).max(8.5);
+    let cw = 7.4 * scale;
+    let ch = 5.4 * scale;
+    // Cream base layer + fresh green grass frosting + cherry berry on top
+    fill_rounded_square_scaled(pixmap, ss, gx - cw * 0.5, gy - ch * 0.3, cw, ch * 0.72, 1.4 * scale, hex_color("#fef3c7"));
+    fill_rounded_square_scaled(pixmap, ss, gx - cw * 0.54, gy - ch * 0.58, cw * 1.08, ch * 0.40, 1.4 * scale, hex_color("#4ade80"));
+    draw_circle_fill(pixmap, ss, gx, gy - ch * 0.72, 1.35 * scale, hex_color("#f43f5e"));
+
+    // 2. Cute swirl lollipop floating on the opposite side!
+    let lx = cx - dir * 10.5 * scale;
+    let ly = (bottom_y - draw_h * 0.74 - bob).max(7.0);
+    draw_line(pixmap, ss, lx, ly + 2.2 * scale, lx, ly + 7.2 * scale, 1.15 * scale, Color::WHITE);
+    draw_circle_fill(pixmap, ss, lx, ly, 3.2 * scale, hex_color("#fb7185"));
+    draw_circle_stroke(pixmap, ss, lx, ly, 2.0 * scale, 0.9 * scale, hex_color("#fef08a"));
+    draw_circle_fill(pixmap, ss, lx, ly, 0.9 * scale, Color::WHITE);
+
+    // 3. Blissful floating heart & golden sparkle!
+    let h_u = (timer * 1.1).fract();
+    let ha = (h_u * std::f32::consts::PI).sin();
+    draw_mini_heart(pixmap, ss, cx + dir * 4.0 * scale, (bottom_y - draw_h * 0.96 - h_u * 4.5 * scale).max(4.5), 2.5 * scale, with_alpha(hex_color("#fb7185"), ha));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lan_panic_run_bg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+    is_dark: bool,
+) {
+    let scale = draw_h / 31.0;
+    let line_col = if is_dark {
+        Color::from_rgba8(255, 255, 255, 165)
+    } else {
+        Color::from_rgba8(51, 65, 85, 115)
+    };
+    // High-speed frantic anime speed-lines trailing behind!
+    for k in 0..4 {
+        let ly = bottom_y - draw_h * (0.20 + k as f32 * 0.22);
+        let shift = ((timer * 74.0 + k as f32 * 6.5) % 12.0) * scale;
+        let lx = cx - dir * (7.5 * scale + shift);
+        draw_tapered_lance(
+            pixmap,
+            ss,
+            lx - dir * 15.0 * scale,
+            ly,
+            lx,
+            ly,
+            1.15 * scale,
+            if k == 1 { with_alpha(hex_color("#fbbf24"), 0.85) } else { line_col },
+        );
+    }
+    // Cartoon billowing dust cloud puffs behind hooves
+    for k in 0..2 {
+        let u = (timer * 3.4 + k as f32 * 0.5).fract();
+        let dx = cx - dir * (7.0 + u * 11.0) * scale;
+        let dy = bottom_y - (2.2 + u * 4.0) * scale;
+        draw_circle_fill(pixmap, ss, dx, dy, (2.0 + u * 2.2) * scale, with_alpha(hex_color("#e2e8f0"), (1.0 - u) * 0.65));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lan_panic_run_fg_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    timer: f32,
+    dir: f32,
+) {
+    let scale = draw_h / 31.0;
+    // Cartoon blue flying sweat/teardrops shooting backward as he runs!
+    for k in 0..3 {
+        let u = (timer * 3.0 + k as f32 * 0.33).fract();
+        let tx = cx - dir * (4.0 + u * 14.0) * scale;
+        let ty = (bottom_y - draw_h * (0.68 + (k as f32 - 1.0) * 0.12) - (u * std::f32::consts::PI).sin() * 3.5 * scale).max(4.5);
+        let a = (1.0 - u) * 0.95;
+        draw_ellipse_fill(pixmap, ss, tx, ty, 1.8 * scale, 1.05 * scale, with_alpha(hex_color("#38bdf8"), a));
+    }
+    // Pulsing warning "!" mark overhead ("灰太狼来了！")
+    let pulse = 0.85 + 0.18 * (timer * 15.0).sin().abs();
+    draw_vip_exclaim_badge(pixmap, ss, cx + dir * 7.5 * scale, (bottom_y - draw_h * 1.02).max(6.2), scale * 0.78 * pulse, 0.94);
+}
+
+fn draw_lan_happy_bounce_fx(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    cx: f32,
+    bottom_y: f32,
+    draw_h: f32,
+    progress: f32,
+    timer: f32,
+) {
+    let scale = draw_h / 31.0;
+    let cyc = (progress * 3.0).fract();
+    if cyc < 0.22 || cyc > 0.78 {
+        let u = if cyc < 0.22 { cyc / 0.22 } else { (cyc - 0.78) / 0.22 };
+        draw_ellipse_stroke(
+            pixmap,
+            ss,
+            cx,
+            bottom_y - 0.4,
+            (6.5 + u * 9.5) * scale,
+            (1.5 + u * 1.6) * scale,
+            1.2,
+            with_alpha(hex_color("#fbbf24"), (1.0 - u) * 0.88),
+        );
+    } else {
+        // Joyful sparkling stars & tiny musical eighth-note bouncing overhead!
+        let u = (cyc - 0.22) / 0.56;
+        let a = (u * std::f32::consts::PI).sin();
+        draw_4pt_star(pixmap, ss, cx - 10.5 * scale, (bottom_y - draw_h * 0.90 - u * 3.5).max(4.5), 3.1 * scale * a, with_alpha(hex_color("#fde047"), a));
+        draw_4pt_star(pixmap, ss, cx + 10.5 * scale, (bottom_y - draw_h * 0.80 - u * 4.0).max(4.5), 2.5 * scale * a, with_alpha(hex_color("#fb923c"), a));
+        // Tiny musical note "♪"
+        let nx = cx + (timer * 5.0).sin() * 4.5 * scale;
+        let ny = (bottom_y - draw_h * 1.0 - u * 3.0 * scale).max(6.0);
+        let ncol = with_alpha(hex_color("#fbbf24"), a);
+        draw_circle_fill(pixmap, ss, nx, ny + 1.8 * scale, 1.3 * scale, ncol);
+        draw_line(pixmap, ss, nx + 1.1 * scale, ny + 1.6 * scale, nx + 1.1 * scale, ny - 2.6 * scale, 1.1 * scale, ncol);
+        draw_line(pixmap, ss, nx + 1.1 * scale, ny - 2.6 * scale, nx + 3.4 * scale, ny - 1.6 * scale, 1.1 * scale, ncol);
+    }
+}
+
+fn fill_rounded_square_scaled(
+    pixmap: &mut Pixmap,
+    ss: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: Color,
+) {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.quad_to(x + w, y, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.quad_to(x + w, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.quad_to(x, y + h, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    fill_path(pixmap, ss, &pb, color);
+}
+
 /* ================= LOW-LEVEL TINY-SKIA HELPERS ================= */
 
 #[allow(clippy::too_many_arguments)]
@@ -4809,7 +6651,92 @@ fn draw_articulated_leg(
     knee_bend: f32,
     skin: Color,
     boot: Color,
+    style: LoreStyle,
 ) {
+    if style == LoreStyle::LanYangyang {
+        // Classic Lan Yangyang: short stubby bare peach legs + seamless plump rounded bare peach feet (zero boots/seams!)
+        let thigh = 2.35 * scale;
+        let shin = 2.25 * scale;
+        let thick = 1.85 * scale;
+        let ink = 0.48 * scale;
+        let outline = hex_color("#5c3422");
+
+        let a1 = -hip_angle;
+        let kx = hip_x - a1.sin() * thigh;
+        let ky = hip_y + a1.cos() * thigh;
+        let a2 = a1 + knee_bend * 0.65;
+        let fx = kx - a2.sin() * shin;
+        let fy = ky + a2.cos() * shin;
+
+        let map = |lx: f32, ly: f32| (root_x + lx * sx, root_y + ly * sy);
+        let (hx, hy) = map(hip_x, hip_y);
+        let (kx2, ky2) = map(kx, ky);
+        let (fx2, fy2) = map(fx, fy);
+
+        let sdx = fx2 - kx2;
+        let sdy = fy2 - ky2;
+        let slen = (sdx * sdx + sdy * sdy).sqrt().max(0.001);
+        let ux = sdx / slen;
+        let uy = sdy / slen;
+        let dir = if sx >= 0.0 { 1.0 } else { -1.0 };
+
+        let foot_w = 2.35 * scale;
+        let f_start_x = fx2 + ux * 0.15 * scale;
+        let f_start_y = fy2 + uy * 0.15 * scale;
+        let f_end_x = fx2 + ux * 0.48 * scale + dir * 0.78 * scale;
+        let f_end_y = fy2 + uy * 0.48 * scale;
+
+        // Pass 1: warm chestnut outlines for BOTH leg and plump bare foot first (so ankle joins seamlessly!)
+        let mut leg_pb = PathBuilder::new();
+        leg_pb.move_to(hx, hy);
+        leg_pb.line_to(kx2, ky2);
+        leg_pb.line_to(fx2, fy2);
+        stroke_path(pixmap, ss, &leg_pb, thick + ink * 2.0, outline);
+        draw_line(
+            pixmap,
+            ss,
+            f_start_x,
+            f_start_y,
+            f_end_x,
+            f_end_y,
+            foot_w + ink * 2.0,
+            outline,
+        );
+
+        // Pass 2: seamless peach skin fills for both leg and plump bare foot!
+        stroke_path(pixmap, ss, &leg_pb, thick, skin);
+        draw_line(
+            pixmap,
+            ss,
+            f_start_x,
+            f_start_y,
+            f_end_x,
+            f_end_y,
+            foot_w,
+            boot,
+        );
+
+        // Pass 3: subtle classic sheep toe-cleft mark at the very tip of the bare peach foot!
+        let fdx = f_end_x - f_start_x;
+        let fdy = f_end_y - f_start_y;
+        let flen = (fdx * fdx + fdy * fdy).sqrt().max(0.001);
+        let fux = fdx / flen;
+        let fuy = fdy / flen;
+        let tip_x = f_end_x + fux * (foot_w * 0.48);
+        let tip_y = f_end_y + fuy * (foot_w * 0.48);
+        draw_line(
+            pixmap,
+            ss,
+            tip_x,
+            tip_y,
+            tip_x - fux * 0.72 * scale,
+            tip_y - fuy * 0.72 * scale,
+            0.40 * scale,
+            outline,
+        );
+        return;
+    }
+
     let thigh = 4.6 * scale;
     let shin = 4.5 * scale;
     let thick = 3.1 * scale;
@@ -5101,6 +7028,8 @@ fn build_custom_actor(p: &CustomCharacterPack) -> Option<ActorSpec> {
         "roxy" => LoreStyle::Roxy,
         "rudeus" => LoreStyle::Rudeus,
         "eris" => LoreStyle::Eris,
+        "frieren" => LoreStyle::Frieren,
+        "lanyangyang" => LoreStyle::LanYangyang,
         _ => match p.archetype.as_str() {
             "sword" => LoreStyle::GenericSword,
             "mage" => LoreStyle::GenericMage,
@@ -5488,6 +7417,7 @@ fn draw_headwind_actor(
                         far_knee,
                         spec.far_leg,
                         spec.far_boot,
+                        spec.style,
                     );
                     draw_articulated_leg(
                         pixmap,
@@ -5503,6 +7433,7 @@ fn draw_headwind_actor(
                         near_knee,
                         spec.leg_color,
                         spec.boot,
+                        spec.style,
                     );
 
                     let px_w = up.pixmap.width() as f32;
@@ -5669,5 +7600,121 @@ mod tests {
         assert!(engine.hw_wind_strength > 0.7);
         assert!(saw_pushed_left, "headwind should resist forward movement");
         assert!(saw_blown, "random headwind gusts should blow characters airborne");
+    }
+
+    #[test]
+    fn mail_hold_synchronizes_all_actors_in_unified_formation() {
+        let mut engine = ChibiEngine::new();
+        let settings = AppSettings::default();
+        // Warm up runtimes in random positions first
+        for _ in 0..30 {
+            let _ = engine.step_and_render(0.03, &settings, 10.0, true, false);
+        }
+        // Trigger mail hold and run 5.4s (well beyond single 3.2s cycle)
+        engine.set_mail_hold(Some(ChibiEvent::MailFeishu), MsgAppKind::Feishu);
+        for _ in 0..180 {
+            let _ = engine.step_and_render(0.03, &settings, 10.0, true, false);
+        }
+        let mut xs: Vec<f32> = Vec::new();
+        let mut timers: Vec<f32> = Vec::new();
+        for rt in engine.runtimes.values() {
+            assert_eq!(rt.action, ActorAction::MailCarryFeishu);
+            assert_eq!(rt.patrol_dir, 1.0);
+            xs.push(rt.patrol_x);
+            timers.push(rt.timer);
+        }
+        assert_eq!(xs.len(), BUILTIN_PRESETS.len());
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for pair in xs.windows(2) {
+            assert!(
+                pair[1] - pair[0] >= 26.0,
+                "actors should fan out into non-overlapping squad formation: {:?}",
+                xs
+            );
+        }
+        let t0 = timers[0];
+        for t in timers {
+            assert!((t - t0).abs() < 0.001, "all actors must stay in exact timer lockstep");
+        }
+    }
+
+    #[test]
+    fn all_builtin_characters_decode_and_render_exclusive_skills() {
+        let mut engine = ChibiEngine::new();
+        let settings = AppSettings::default();
+        assert_eq!(BUILTIN_PRESETS.len(), 6);
+        assert_eq!(engine.active_count(&settings), 6);
+
+        for preset in BUILTIN_PRESETS {
+            let spec = engine
+                .builtins
+                .get(&preset.key)
+                .expect("every builtin preset must be loaded into engine.builtins");
+            match &spec.visual {
+                ActorVisual::Puppet { upper, full, .. } => {
+                    let up = upper.as_ref().expect("builtin upper sprite must decode");
+                    let fl = full.as_ref().expect("builtin full sprite must decode");
+                    assert_eq!(up.pixmap.height(), 384, "{} upper height", preset.id);
+                    assert_eq!(fl.pixmap.height(), 384, "{} full height", preset.id);
+                    assert!(up.pixmap.width() > 100 && fl.pixmap.width() > 100);
+                }
+                _ => panic!("builtin {} should be a Puppet", preset.id),
+            }
+        }
+
+        // Exercise every new exclusive preview skill + guardian render cleanly
+        for (tgt, act) in [
+            ("frieren", "frieren_zoltraak"),
+            ("frieren", "frieren_flower"),
+            ("frieren", "frieren_mimic"),
+            ("frieren", "frieren_sleepy"),
+            ("lanyangyang", "lan_nap"),
+            ("lanyangyang", "lan_snack"),
+            ("lanyangyang", "lan_panic"),
+            ("lanyangyang", "lan_bounce"),
+        ] {
+            engine.set_action_preview(tgt, act);
+            for _ in 0..25 {
+                let (_img, w, h) = engine.step_and_render(0.05, &settings, 15.0, true, false);
+                assert!(w > 180.0 && h >= 44.0);
+            }
+        }
+        for key in ["frieren", "lanyangyang"] {
+            for pose in 0..4u8 {
+                let img = engine.render_guardian(key, 1.25, pose, false, false, false, true);
+                assert_eq!(img.size().width, 96);
+                assert_eq!(img.size().height, 96);
+            }
+        }
+    }
+
+    #[test]
+    fn custom_app_mail_hold_uses_override_icon_instead_of_feishu() {
+        let mut engine = ChibiEngine::new();
+        engine.set_mail_hold_source(
+            Some(ChibiEvent::MailFeishu),
+            MsgAppKind::Other,
+            "custom:antigravity",
+            &["Antigravity.exe".to_string()],
+            "#8b5cf6",
+        );
+        let ov = engine
+            .active_override_icon()
+            .expect("custom app must populate active_override_icon");
+        let icons = AppIconSet {
+            feishu: &engine.feishu_icon,
+            wechat: &engine.wechat_icon,
+            active_override: Some(ov),
+            active_app: engine.mail_app_kind,
+            accent: hex_color(&engine.mail_accent_hex),
+        };
+        assert!(
+            std::ptr::eq(icons.for_app(MsgAppKind::Feishu), ov),
+            "MailCarryFeishu must render custom app override icon instead of Feishu"
+        );
+        assert!(
+            !std::ptr::eq(icons.for_app(MsgAppKind::Feishu), &engine.feishu_icon),
+            "override icon pointer must not point to feishu_icon"
+        );
     }
 }

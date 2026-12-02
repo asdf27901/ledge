@@ -98,16 +98,11 @@ impl SysMonitor {
             let mut rx_total = 0u64;
             let mut tx_total = 0u64;
             for row in rows {
-                // Exclude software loopback (24), disconnected adapters, and NDIS filter shims (bit 2)
-                if row.Type == 24 || row.OperStatus != IfOperStatusUp {
-                    continue;
-                }
-                if (row.InterfaceAndOperStatusFlags._bitfield & 0x04) != 0 {
-                    continue;
-                }
-                // Count physical hardware interfaces or active VPN/tunnel adapters with real traffic
-                let is_hw = (row.InterfaceAndOperStatusFlags._bitfield & 0x01) != 0;
-                if !is_hw && row.Type != 53 && row.Type != 131 {
+                if !should_count_interface(
+                    row.Type,
+                    row.OperStatus == IfOperStatusUp,
+                    row.InterfaceAndOperStatusFlags._bitfield,
+                ) {
                     continue;
                 }
                 rx_total = rx_total.saturating_add(row.InOctets);
@@ -140,6 +135,25 @@ impl SysMonitor {
     }
 }
 
+/// Determines whether a `MIB_IF_ROW2` entry represents a real active physical NIC or VPN tunnel.
+///
+/// `MIB_IF_ROW2.InterfaceAndOperStatusFlags` bit layout (Windows SDK `netioapi.h`):
+/// - bit 0 (`0x01`): `HardwareInterface`
+/// - bit 1 (`0x02`): `FilterInterface` (WFP / Npcap / QoS lightweight filter shims — must skip to avoid double counting)
+/// - bit 2 (`0x04`): `ConnectorPresent` (physical cable / radio present — MUST keep!)
+/// - bit 4 (`0x10`): `NotMediaConnected`
+#[cfg_attr(not(windows), allow(dead_code))]
+fn should_count_interface(if_type: u32, oper_up: bool, flags: u8) -> bool {
+    if if_type == 24 || !oper_up {
+        return false;
+    }
+    if (flags & 0x02) != 0 || (flags & 0x10) != 0 {
+        return false;
+    }
+    let is_hw = (flags & 0x01) != 0;
+    is_hw || if_type == 53 || if_type == 131
+}
+
 fn sample_ram_pct() -> u8 {
     #[cfg(windows)]
     unsafe {
@@ -157,5 +171,28 @@ fn sample_ram_pct() -> u8 {
     #[cfg(not(windows))]
     {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interface_filter_keeps_physical_nic_and_skips_ndis_filters() {
+        // Realtek GbE Ethernet: type=6, up, HardwareInterface (0x01) | ConnectorPresent (0x04) = 0x05
+        assert!(should_count_interface(6, true, 0x05));
+        // NDIS WFP/Npcap/QoS filter shim: type=6, up, FilterInterface (0x02)
+        assert!(!should_count_interface(6, true, 0x02));
+        assert!(!should_count_interface(6, true, 0x03));
+        // Loopback (type=24) & disconnected media (0x10)
+        assert!(!should_count_interface(24, true, 0x01));
+        assert!(!should_count_interface(6, true, 0x15));
+        assert!(!should_count_interface(6, false, 0x05));
+        // Virtual Hyper-V / WSL switch bridge without HardwareInterface flag
+        assert!(!should_count_interface(6, true, 0x00));
+        // Active VPN / tunnel adapter (type=53 or 131, non-filter)
+        assert!(should_count_interface(53, true, 0x00));
+        assert!(should_count_interface(131, true, 0x00));
     }
 }

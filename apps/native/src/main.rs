@@ -7,6 +7,7 @@ mod command_palette;
 mod hotkey;
 mod island_ctrl;
 mod json_ctrl;
+mod msg_ctrl;
 mod outer_fx;
 mod settings_ctrl;
 mod state;
@@ -249,6 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings_store = SettingsStore::new(&data_dir)?;
     let mut settings = settings_store.load();
     settings.max_history = settings.max_history.clamp(30, 2000);
+    settings.messaging.ensure_sources_initialized();
     settings.launch_at_startup = ledge_win32::startup::is_logon_startup_enabled();
     let db = Arc::new(Mutex::new(LedgeDb::open(&data_dir)?));
     let paste_tracker = Arc::new(PasteTracker::new());
@@ -485,6 +487,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last_fs_busy: false,
         pending_dock_switch: None,
         dock_transition: None,
+        recent_messages: Vec::new(),
+        unread_by_app: HashMap::new(),
+        active_msg_notice: None,
+        parked_messages: VecDeque::new(),
+        msg_burst_tracker: HashMap::new(),
+        msg_hover_since: None,
+        msg_privacy_peeking: false,
+        msg_demo_seq: 0,
         paste_queue: VecDeque::new(),
         suppress_clip_drawer_until: None,
         pomo: PomodoroState::default(),
@@ -547,6 +557,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let mut st = core.borrow_mut();
         apply_theme_and_settings_to_island(&mut st, &island);
+        island.set_icon_feishu(st.chibi.app_icon_slint_image(ledge_core::MsgAppKind::Feishu));
+        island.set_icon_wechat(st.chibi.app_icon_slint_image(ledge_core::MsgAppKind::WeChat));
         sync_queue_to_island(&st, &island);
         push_clips_to_island(&st, &island);
         push_stash_to_island(&st, &island);

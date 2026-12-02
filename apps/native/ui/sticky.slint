@@ -1,4 +1,4 @@
-import { TextEdit } from "std-widgets.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ActionBtn, MatteDivider } from "widgets.slint";
 
@@ -20,6 +20,16 @@ export component StickyNoteWindow inherits Window {
     in property <string> note-text: "";
     in property <bool> is-image: false;
     in property <image> note-image;
+    in property <string> msg-app-kind: ""; // "" | "feishu" | "wechat" | "qq" | "dingtalk" | "custom:..."
+    in property <string> msg-time: "";
+    in property <bool> msg-is-vip: false;
+    in property <image> msg-app-icon;
+    in property <bool> msg-has-icon: false;
+    in property <color> msg-accent-color: #0ea5e9;
+    in property <string> file-path: "";
+    in property <string> file-size-label: "";
+    in property <image> file-icon;
+    in property <bool> file-has-icon: false;
     in-out property <bool> folded: false;
     in property <float> card-opacity: 1.0;
     in property <string> toast-msg: "";
@@ -28,12 +38,16 @@ export component StickyNoteWindow inherits Window {
     in-out property <bool> annot-mode: false;
     in-out property <int> annot-tool: 0; // 0=rect, 1=arrow, 2=mosaic, 3=step
     in-out property <int> annot-color: 0; // 0=red, 1=amber, 2=emerald
-    in property <int> annot-count: 0;
+    in-out property <int> annot-count: 0;
 
     callback start-drag();
     callback start-resize();
     callback copy-content();
     callback paste-content();
+    callback open-msg-app();
+    callback open-file();
+    callback reveal-file();
+    callback drag-file-out();
     callback toggle-fold();
     callback close-sticky();
     callback cycle-guardian();
@@ -51,6 +65,9 @@ export component StickyNoteWindow inherits Window {
     }
 
     property <length> card-top: root.has-guardian ? 38px : 4px;
+    property <bool> is-msg-card: root.msg-app-kind != "";
+    property <bool> is-file-card: root.file-path != "";
+    property <color> msg-accent: root.msg-is-vip ? Theme.rose : root.msg-accent-color;
 
     annot-key-scope := FocusScope {
         width: 100%;
@@ -84,13 +101,16 @@ export component StickyNoteWindow inherits Window {
         drop-shadow-offset-y: 4px;
         drop-shadow-color: Theme.is-dark ? #00000078 : #00000024;
 
-        // Subtle 2px top accent strip
+        // Subtle 2px top accent strip (themed per IM app / VIP / File card)
         Rectangle {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: 2px;
-            background: @linear-gradient(90deg, Theme.sky 0%, Theme.emerald 100%);
+            background: root.is-file-card ? @linear-gradient(90deg, Theme.amber 0%, Theme.sky 100%)
+                : !root.is-msg-card ? @linear-gradient(90deg, Theme.sky 0%, Theme.emerald 100%)
+                : root.msg-is-vip ? @linear-gradient(90deg, Theme.rose 0%, Theme.amber 100%)
+                : @linear-gradient(90deg, root.msg-accent 0%, Theme.sky 100%);
         }
 
         // Draggable header bar (double-click to fold/unfold)
@@ -123,41 +143,98 @@ export component StickyNoteWindow inherits Window {
                 padding-right: 8px;
                 spacing: 8px;
 
-                Rectangle {
+                if root.is-msg-card && root.msg-has-icon : Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    background: transparent;
+                    Image {
+                        width: 18px;
+                        height: 18px;
+                        source: root.msg-app-icon;
+                        image-fit: contain;
+                    }
+                    if root.msg-is-vip : Rectangle {
+                        x: parent.width - 5px;
+                        y: -1px;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: Theme.sub;
+                        background: Theme.rose;
+                    }
+                }
+                if !(root.is-msg-card && root.msg-has-icon) : Rectangle {
                     width: 6px;
                     height: 6px;
                     border-radius: 3px;
                     y: (parent.height - self.height) / 2;
-                    background: Theme.sky;
+                    background: root.is-file-card ? Theme.amber
+                        : root.is-msg-card ? root.msg-accent : Theme.sky;
                 }
 
-                Text {
-                    text: root.toast-msg != "" ? root.toast-msg : root.note-title;
-                    color: root.toast-msg != "" ? Theme.emerald : Theme.text;
-                    font-size: 12px;
-                    font-weight: 600;
-                    overflow: elide;
-                    min-width: 0px;
+                HorizontalLayout {
                     horizontal-stretch: 1;
-                    vertical-alignment: center;
+                    min-width: 0px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    Text {
+                        text: root.toast-msg != "" ? root.toast-msg : root.note-title;
+                        color: root.toast-msg != "" ? Theme.emerald : Theme.text;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        overflow: elide;
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+
+                    if root.is-msg-card && root.toast-msg == "" && root.msg-time != "" : Text {
+                        text: root.msg-time;
+                        color: Theme.dim;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 4px;
-                    if root.is-image && !root.folded : ActionBtn {
+                    if root.is-msg-card : ActionBtn {
+                        compact: true;
+                        active: true;
+                        label: "打开";
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.open-msg-app(); }
+                    }
+                    if root.is-file-card : ActionBtn {
+                        compact: true;
+                        active: true;
+                        label: "打开";
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.open-file(); }
+                    }
+                    if root.is-file-card : ActionBtn {
+                        compact: true;
+                        label: "目录";
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.reveal-file(); }
+                    }
+                    if !root.is-msg-card && !root.is-file-card && root.is-image && !root.folded : ActionBtn {
                         compact: true;
                         active: root.annot-mode;
                         label: "标注";
                         y: (parent.height - self.height) / 2;
                         clicked => { root.toggle-annot-mode(); }
                     }
-                    ActionBtn {
+                    if !root.is-msg-card && !root.is-file-card : ActionBtn {
                         compact: true;
                         label: "粘贴";
                         y: (parent.height - self.height) / 2;
                         clicked => { root.paste-content(); }
                     }
-                    ActionBtn {
+                    if !root.is-msg-card && !root.is-file-card : ActionBtn {
                         compact: true;
                         label: "复制";
                         y: (parent.height - self.height) / 2;
@@ -297,7 +374,150 @@ export component StickyNoteWindow inherits Window {
                 }
             }
 
-            if !root.is-image : TextEdit {
+            // Dedicated Chat Dialogue Bubble layout for pinned IM messages (scrolls smoothly for long messages)
+            if root.is-msg-card && !root.is-image : msg-sv := ScrollView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+
+                VerticalLayout {
+                    width: msg-sv.visible-width;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 10px;
+                    padding-bottom: 14px;
+                    alignment: start;
+
+                    Rectangle {
+                        border-top-left-radius: 4px;
+                        border-top-right-radius: 12px;
+                        border-bottom-left-radius: 12px;
+                        border-bottom-right-radius: 12px;
+                        border-width: 1px;
+                        border-color: root.msg-is-vip ? Theme.danger-border : Theme.line;
+                        background: Theme.is-dark ? #2b2f38 : #f1f4f8;
+                        clip: true;
+
+                        // Subtle 3px left dialogue accent stripe
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: 3px;
+                            height: parent.height;
+                            background: root.msg-accent;
+                        }
+
+                        VerticalLayout {
+                            padding-left: 13px;
+                            padding-right: 12px;
+                            padding-top: 9px;
+                            padding-bottom: 10px;
+
+                            Text {
+                                text: root.note-text;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 400;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Dedicated Floating File Sticky Card (drag body straight into WeChat / Feishu / Chrome / Explorer!)
+            if root.is-file-card && !root.is-image : Rectangle {
+                x: 10px;
+                y: 10px;
+                width: max(0px, parent.width - 20px);
+                height: max(0px, parent.height - 20px);
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: file-body-ta.has-hover ? Theme.border : Theme.line;
+                background: file-body-ta.has-hover ? Theme.hover : (Theme.is-dark ? #2b2f38 : #f1f4f8);
+
+                file-body-ta := TouchArea {
+                    property <bool> dragged: false;
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: grab;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                            self.dragged = false;
+                        } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                            if (abs((self.mouse-x - self.pressed-x) / 1px) > 5 || abs((self.mouse-y - self.pressed-y) / 1px) > 5) {
+                                self.dragged = true;
+                                root.drag-file-out();
+                            }
+                        }
+                    }
+                    double-clicked => { root.open-file(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 40px;
+                        height: 40px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 9px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: Theme.sub;
+                        if root.file-has-icon : Image {
+                            width: 30px;
+                            height: 30px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: root.file-icon;
+                            image-fit: contain;
+                        }
+                        if !root.file-has-icon : Text {
+                            text: "FILE";
+                            color: Theme.amber;
+                            font-family: "Consolas";
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: 3px;
+
+                        Text {
+                            text: root.note-text;
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.file-size-label != "" ? (root.file-size-label + " · 拖出可发送，双击打开") : "拖出可发送给其他软件，双击打开";
+                            color: Theme.muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.file-path;
+                            color: Theme.dim;
+                            font-size: 10px;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            if !root.is-msg-card && !root.is-file-card && !root.is-image : TextEdit {
                 x: 8px;
                 y: 8px;
                 width: max(0px, parent.width - 16px);

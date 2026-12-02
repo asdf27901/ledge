@@ -1,6 +1,7 @@
 pub mod calc;
 pub mod classifier;
 pub mod json_engine;
+pub mod messaging;
 pub mod models;
 pub mod packs;
 pub mod proxy;
@@ -10,6 +11,7 @@ pub mod tools;
 pub use calc::*;
 pub use classifier::*;
 pub use json_engine::*;
+pub use messaging::*;
 pub use models::*;
 pub use packs::*;
 pub use proxy::*;

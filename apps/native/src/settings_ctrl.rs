@@ -7,18 +7,22 @@ use crate::island_ctrl::{
     set_island_expanded, show_drawer_full, update_pill_widgets,
 };
 use crate::json_ctrl::start_proxy_if_enabled;
+use crate::msg_ctrl::{
+    accent_hex_to_slint_color, push_recent_messages_to_island, simulate_demo_message,
+    sync_active_msg_drawer_text,
+};
 use crate::state::{
     bench_log, extract_hwnd, make_bg_flags, resolved_is_dark, AppCore, CUSTOM_CHARACTER_DOCS,
 };
 use crate::sticky_mgr::{
     apply_sticky_guardian_setting, guardian_display_name, sync_guardian_names_to_settings,
 };
-use crate::{AppDockRuleRow, IslandWindow, RosterRow, SettingsWindow, Theme};
+use crate::{AppDockRuleRow, IslandWindow, MsgSourceRow, RosterRow, SettingsWindow, Theme};
 
 use ledge_core::packs::{ensure_characters_dir, scan_custom_packs};
 use ledge_core::{
-    normalize_app_rule_name, AppDockRule, AppRuleAction, AppRuleTrigger, AppSettings, AuraPalette,
-    DockEdge, RunMode, RunwayWidthMode, ShowcaseMode, ThemeMode,
+    make_custom_app_source, normalize_app_rule_name, AppDockRule, AppRuleAction, AppRuleTrigger,
+    AppSettings, AuraPalette, DockEdge, RunMode, RunwayWidthMode, ShowcaseMode, ThemeMode,
 };
 use slint::winit_030::WinitWindowAccessor;
 #[cfg(windows)]
@@ -102,7 +106,44 @@ pub(crate) fn commit_settings(
     Ok(())
 }
 
-pub(crate) fn sync_settings_to_window(st: &AppCore) {
+pub(crate) fn sync_running_msg_apps(st: &AppCore) {
+    let Some(sw) = &st.settings_win else {
+        return;
+    };
+    let sources = st.settings.messaging.resolved_sources();
+    let apps: Vec<SharedString> = ledge_win32::window::list_visible_desktop_apps()
+        .into_iter()
+        .filter(|p| !sources.iter().any(|src| src.matches_process(p)))
+        .take(8)
+        .map(SharedString::from)
+        .collect();
+    sw.set_running_msg_apps(ModelRc::new(VecModel::from(apps)));
+}
+
+pub(crate) fn sync_settings_to_window(st: &mut AppCore) {
+    let sources = st.settings.messaging.resolved_sources();
+    let mut source_rows: Vec<MsgSourceRow> = Vec::with_capacity(sources.len());
+    for src in &sources {
+        let accent = src.effective_accent_hex();
+        let (icon, has_icon) =
+            st.chibi
+                .source_icon_slint_image(&src.id, &src.process_hints, accent);
+        source_rows.push(MsgSourceRow {
+            id: src.id.clone().into(),
+            name: src.name.clone().into(),
+            enabled: src.enabled,
+            builtin: src.builtin,
+            icon,
+            has_icon,
+            accent_color: accent_hex_to_slint_color(accent),
+            process_hint: src
+                .process_hints
+                .first()
+                .cloned()
+                .unwrap_or_default()
+                .into(),
+        });
+    }
     let Some(sw) = &st.settings_win else {
         return;
     };
@@ -168,6 +209,8 @@ pub(crate) fn sync_settings_to_window(st: &AppCore) {
                 BuiltinKey::Roxy => s.characters.roxy,
                 BuiltinKey::Rudeus => s.characters.rudeus,
                 BuiltinKey::Eris => s.characters.eris,
+                BuiltinKey::Frieren => s.characters.frieren,
+                BuiltinKey::LanYangyang => s.characters.lanyangyang,
             };
             let alias = s.character_aliases.get(p.id).cloned().unwrap_or_default();
             let c = hex_color(p.aura_hex);
@@ -261,11 +304,54 @@ pub(crate) fn sync_settings_to_window(st: &AppCore) {
     sw.set_w_net(s.pill_widgets.net);
     sw.set_w_captures(s.pill_widgets.captures);
     sw.set_w_files(s.pill_widgets.files);
+    sw.set_w_messages(s.pill_widgets.messages);
     sw.set_w_latest_clip(s.pill_widgets.latest_clip);
     sw.set_w_note_line(s.pill_widgets.note_line);
     if sw.get_w_custom_note().as_str() != s.pill_widgets.custom_note_text {
         sw.set_w_custom_note(s.pill_widgets.custom_note_text.clone().into());
     }
+
+    // Messaging (Dynamic Multi-Source: Feishu / WeChat / QQ / DingTalk / WeCom / Teams / Slack / Discord + Custom)
+    sw.set_icon_feishu(st.chibi.app_icon_slint_image(ledge_core::MsgAppKind::Feishu));
+    sw.set_icon_wechat(st.chibi.app_icon_slint_image(ledge_core::MsgAppKind::WeChat));
+    sw.set_msg_sources(ModelRc::new(VecModel::from(source_rows)));
+    sw.set_m_enabled(s.messaging.enabled);
+    sw.set_m_feishu(s.messaging.watch_feishu);
+    sw.set_m_wechat(s.messaging.watch_wechat);
+    sw.set_m_other(s.messaging.watch_other_apps);
+    sw.set_m_privacy(s.messaging.privacy_mode);
+    sw.set_m_flow_shield(s.messaging.flow_shield_on_combo);
+    if sw.get_m_vip_keywords().as_str() != s.messaging.vip_keywords {
+        sw.set_m_vip_keywords(s.messaging.vip_keywords.clone().into());
+    }
+    let live_status = if !s.messaging.enabled {
+        "当前状态：消息联动总开关已关闭".to_string()
+    } else {
+        let running_names = ledge_win32::notifications::probe_running_watched_sources(&sources);
+        let waiting_names: Vec<&str> = sources
+            .iter()
+            .filter(|src| src.enabled && !running_names.iter().any(|r| r == &src.name))
+            .map(|src| src.name.as_str())
+            .collect();
+        if running_names.is_empty() && waiting_names.is_empty() {
+            if s.messaging.watch_other_apps {
+                "当前状态：监听其他系统应用通知中".to_string()
+            } else {
+                "当前状态：请在上方勾选至少一个监听来源".to_string()
+            }
+        } else if waiting_names.is_empty() {
+            format!("当前状态：监听中（{} 已运行）", running_names.join("、"))
+        } else if running_names.is_empty() {
+            format!("当前状态：等待启动（{}）", waiting_names.join("、"))
+        } else {
+            format!(
+                "当前状态：运行中（{}） · 等待启动（{}）",
+                running_names.join("、"),
+                waiting_names.join("、")
+            )
+        }
+    };
+    sw.set_m_live_status(live_status.into());
 
     // Notifications & Health / Typing Rhythm
     sw.set_n_json_capture(s.notify.notify_json_capture);
@@ -418,6 +504,10 @@ pub(crate) fn action_preview_required_char(action_id: &str) -> Option<&'static s
         Some("rudeus")
     } else if action_id.starts_with("eris_") {
         Some("eris")
+    } else if action_id.starts_with("frieren_") {
+        Some("frieren")
+    } else if action_id.starts_with("lan_") {
+        Some("lanyangyang")
     } else {
         None
     }
@@ -425,7 +515,9 @@ pub(crate) fn action_preview_required_char(action_id: &str) -> Option<&'static s
 
 pub(crate) fn action_preview_label(s: &AppSettings, target: &str, action_id: &str) -> String {
     let subject = match target {
-        "sylphy" | "roxy" | "rudeus" | "eris" => guardian_display_name(s, target),
+        "sylphy" | "roxy" | "rudeus" | "eris" | "frieren" | "lanyangyang" => {
+            guardian_display_name(s, target)
+        }
         _ => "角色".to_string(),
     };
     match action_id {
@@ -454,6 +546,14 @@ pub(crate) fn action_preview_label(s: &AppSettings, target: &str, action_id: &st
         "eris_maddog" => format!("{} · 狂犬三连斩", guardian_display_name(s, "eris")),
         "eris_touki" => format!("{} · 绯红斗气", guardian_display_name(s, "eris")),
         "eris_tsundere" => format!("{} · 傲娇跺脚", guardian_display_name(s, "eris")),
+        "frieren_zoltraak" => format!("{} · 佐尔特拉克", guardian_display_name(s, "frieren")),
+        "frieren_flower" => format!("{} · 花田魔法", guardian_display_name(s, "frieren")),
+        "frieren_mimic" => format!("{} · 宝箱怪", guardian_display_name(s, "frieren")),
+        "frieren_sleepy" => format!("{} · 睡懒觉", guardian_display_name(s, "frieren")),
+        "lan_nap" => format!("{} · 云朵午睡", guardian_display_name(s, "lanyangyang")),
+        "lan_snack" => format!("{} · 零食大餐", guardian_display_name(s, "lanyangyang")),
+        "lan_panic" => format!("{} · 灰太狼来了", guardian_display_name(s, "lanyangyang")),
+        "lan_bounce" => format!("{} · 冰淇淋跳", guardian_display_name(s, "lanyangyang")),
         _ => "自动巡演".into(),
     }
 }
@@ -521,7 +621,7 @@ pub(crate) fn ensure_settings_window_created(
     st.settings_win = Some(sw);
     st.settings_prewarming = for_offscreen_prewarm;
     st.settings_prewarm_started_at = for_offscreen_prewarm.then(Instant::now);
-    sync_settings_to_window(&st);
+    sync_settings_to_window(&mut st);
     bench_log(&format!(
         "SettingsWindow::new(prewarm={})={:.1}ms",
         for_offscreen_prewarm,
@@ -561,7 +661,8 @@ pub(crate) fn open_or_focus_settings(core: &Rc<RefCell<AppCore>>, island_weak: &
     st.settings_prewarm_started_at = None;
     st.prewarming_flag.store(false, Ordering::Release);
     st.settings_visible = true;
-    sync_settings_to_window(&st);
+    sync_settings_to_window(&mut st);
+    sync_running_msg_apps(&st);
     if let Some(w) = &st.settings_win {
         let apps: Vec<SharedString> = ledge_win32::window::list_visible_desktop_apps()
             .into_iter()
@@ -617,7 +718,7 @@ pub(crate) fn wire_settings_callbacks(
         mutate(&mut next);
         if let Err(e) = commit_settings(&mut st, &island, next) {
             notify_settings(&mut st, e);
-            sync_settings_to_window(&st);
+            sync_settings_to_window(&mut st);
         }
     };
 
@@ -884,6 +985,8 @@ pub(crate) fn wire_settings_callbacks(
                     s.characters.roxy = on;
                     s.characters.rudeus = on;
                     s.characters.eris = on;
+                    s.characters.frieren = on;
+                    s.characters.lanyangyang = on;
                     s.characters.custom_media_path = None;
                 }),
             );
@@ -904,6 +1007,10 @@ pub(crate) fn wire_settings_callbacks(
                             "builtin:roxy" => s.characters.roxy = !s.characters.roxy,
                             "builtin:rudeus" => s.characters.rudeus = !s.characters.rudeus,
                             "builtin:eris" => s.characters.eris = !s.characters.eris,
+                            "builtin:frieren" => s.characters.frieren = !s.characters.frieren,
+                            "builtin:lanyangyang" => {
+                                s.characters.lanyangyang = !s.characters.lanyangyang
+                            }
                             _ => {}
                         }
                     } else if let Some(pos) =
@@ -960,7 +1067,7 @@ pub(crate) fn wire_settings_callbacks(
             st.chibi.sync_custom_packs(&packs);
             st.custom_packs = packs;
             apply_theme_and_settings_to_island(&mut st, &island);
-            sync_settings_to_window(&st);
+            sync_settings_to_window(&mut st);
             notify_settings(&mut st, format!("已扫描角色目录，发现 {} 个自定义角色", cnt));
         });
     }
@@ -1067,7 +1174,7 @@ pub(crate) fn wire_settings_callbacks(
         let iw = island_weak.clone();
         sw.on_set_sticky_guardian_char(move |ch| {
             let val = match ch.as_str() {
-                "sylphy" | "roxy" | "rudeus" | "eris" => ch.to_string(),
+                "sylphy" | "roxy" | "rudeus" | "eris" | "frieren" | "lanyangyang" => ch.to_string(),
                 _ => "auto".to_string(),
             };
             let val_for_label = val.clone();
@@ -1109,6 +1216,8 @@ pub(crate) fn wire_settings_callbacks(
                     "roxy" => Some("roxy"),
                     "rudeus" => Some("rudeus"),
                     "eris" => Some("eris"),
+                    "frieren" => Some("frieren"),
+                    "lanyangyang" => Some("lanyangyang"),
                     _ => None,
                 });
                 if let Some(req) = req_char {
@@ -1118,6 +1227,8 @@ pub(crate) fn wire_settings_callbacks(
                             "roxy" => st.settings.characters.roxy,
                             "rudeus" => st.settings.characters.rudeus,
                             "eris" => st.settings.characters.eris,
+                            "frieren" => st.settings.characters.frieren,
+                            "lanyangyang" => st.settings.characters.lanyangyang,
                             _ => false,
                         };
                     if !enabled {
@@ -1177,6 +1288,7 @@ pub(crate) fn wire_settings_callbacks(
                     "net" => s.pill_widgets.net = !s.pill_widgets.net,
                     "captures" => s.pill_widgets.captures = !s.pill_widgets.captures,
                     "files" => s.pill_widgets.files = !s.pill_widgets.files,
+                    "messages" => s.pill_widgets.messages = !s.pill_widgets.messages,
                     "latestClip" => s.pill_widgets.latest_clip = !s.pill_widgets.latest_clip,
                     "noteLine" => s.pill_widgets.note_line = !s.pill_widgets.note_line,
                     _ => {}
@@ -1192,7 +1304,7 @@ pub(crate) fn wire_settings_callbacks(
             let mut st = c.borrow_mut();
             st.settings.pill_widgets.custom_note_text = val.to_string();
             let _ = st.settings_store.save(&st.settings);
-            update_pill_widgets(&st, &island);
+            update_pill_widgets(&mut st, &island);
         });
     }
 
@@ -1266,6 +1378,164 @@ pub(crate) fn wire_settings_callbacks(
                 "",
             );
             notify_settings(&mut st, "已在顶岛发送测试提醒");
+        });
+    }
+    {
+        let c = core.clone();
+        let iw = island_weak.clone();
+        sw.on_toggle_msg_setting(move |k| {
+            let ks = k.to_string();
+            let is_privacy = ks == "privacy";
+            apply(
+                &c,
+                &iw,
+                Box::new(move |s| match ks.as_str() {
+                    "enabled" => s.messaging.enabled = !s.messaging.enabled,
+                    "feishu" => {
+                        let cur = s.messaging.watch_feishu;
+                        s.messaging.set_source_enabled("feishu", !cur);
+                    }
+                    "wechat" => {
+                        let cur = s.messaging.watch_wechat;
+                        s.messaging.set_source_enabled("wechat", !cur);
+                    }
+                    "other" => s.messaging.watch_other_apps = !s.messaging.watch_other_apps,
+                    "privacy" => s.messaging.privacy_mode = !s.messaging.privacy_mode,
+                    "flowShield" => {
+                        s.messaging.flow_shield_on_combo = !s.messaging.flow_shield_on_combo
+                    }
+                    _ => {}
+                }),
+            );
+            if is_privacy {
+                if let Some(island) = iw.upgrade() {
+                    let mut st = c.borrow_mut();
+                    push_recent_messages_to_island(&mut st, &island);
+                    sync_active_msg_drawer_text(&st, &island);
+                }
+            }
+        });
+    }
+    {
+        let c = core.clone();
+        let iw = island_weak.clone();
+        sw.on_toggle_msg_source(move |id| {
+            let id_s = id.to_string();
+            apply(
+                &c,
+                &iw,
+                Box::new(move |s| {
+                    s.messaging.ensure_sources_initialized();
+                    let cur = s
+                        .messaging
+                        .sources
+                        .iter()
+                        .find(|x| x.id == id_s)
+                        .map(|x| x.enabled)
+                        .unwrap_or(false);
+                    s.messaging.set_source_enabled(&id_s, !cur);
+                }),
+            );
+        });
+    }
+    {
+        let c = core.clone();
+        let iw = island_weak.clone();
+        sw.on_add_custom_msg_source(move |raw| {
+            let Some(mut new_src) = make_custom_app_source(raw.as_str()) else {
+                notify_settings(
+                    &mut c.borrow_mut(),
+                    "请输入有效的应用名或进程名（例如 QQ、Telegram）",
+                );
+                return;
+            };
+            for h in ledge_win32::notifications::discover_aumid_hints_for_processes(
+                &new_src.process_hints,
+            ) {
+                if !new_src.aumid_hints.iter().any(|x| x.eq_ignore_ascii_case(&h)) {
+                    new_src.aumid_hints.push(h);
+                }
+            }
+            let display_name = new_src.name.clone();
+            apply(
+                &c,
+                &iw,
+                Box::new(move |s| {
+                    s.messaging.ensure_sources_initialized();
+                    if let Some(existing) = s.messaging.sources.iter_mut().find(|x| {
+                        x.id.eq_ignore_ascii_case(&new_src.id)
+                            || x.name.eq_ignore_ascii_case(&new_src.name)
+                            || new_src
+                                .process_hints
+                                .iter()
+                                .any(|h| x.matches_process(h))
+                    }) {
+                        existing.enabled = true;
+                        let eid = existing.id.clone();
+                        s.messaging.set_source_enabled(&eid, true);
+                    } else {
+                        s.messaging.sources.push(new_src);
+                    }
+                }),
+            );
+            let mut st = c.borrow_mut();
+            if let Some(sw_ref) = &st.settings_win {
+                sw_ref.set_custom_msg_app_input("".into());
+            }
+            sync_running_msg_apps(&st);
+            notify_settings(&mut st, format!("已添加监听来源：{}", display_name));
+        });
+    }
+    {
+        let c = core.clone();
+        let iw = island_weak.clone();
+        sw.on_remove_custom_msg_source(move |id| {
+            let id_s = id.to_string();
+            apply(
+                &c,
+                &iw,
+                Box::new(move |s| {
+                    s.messaging.ensure_sources_initialized();
+                    s.messaging.sources.retain(|x| x.builtin || x.id != id_s);
+                }),
+            );
+            let mut st = c.borrow_mut();
+            sync_running_msg_apps(&st);
+            notify_settings(&mut st, "已移除自定义监听来源");
+        });
+    }
+    {
+        let c = core.clone();
+        sw.on_refresh_running_msg_apps(move || {
+            sync_running_msg_apps(&c.borrow());
+        });
+    }
+    {
+        let c = core.clone();
+        sw.on_set_msg_vip_keywords(move |val| {
+            let mut st = c.borrow_mut();
+            st.settings.messaging.vip_keywords = val.to_string();
+            let _ = st.settings_store.save(&st.settings);
+        });
+    }
+    {
+        let c = core.clone();
+        let iw = island_weak.clone();
+        sw.on_simulate_msg(move |preset| {
+            let Some(island) = iw.upgrade() else { return };
+            let mut st = c.borrow_mut();
+            if st.target_expanded {
+                set_island_expanded(&mut st, &island, false, false);
+            }
+            let p = preset.to_string();
+            simulate_demo_message(&mut st, &island, &p);
+            let toast = match p.as_str() {
+                "wechat" => "已在灵动岛触发「微信传信」全员动效",
+                "vip" => "已在灵动岛触发「VIP 惊跳」全员动效",
+                "spam" => "已在灵动岛触发「刷屏闪避」全员动效",
+                _ => "已在灵动岛触发「飞书举信」全员动效",
+            };
+            notify_settings(&mut st, toast);
         });
     }
     {
@@ -1367,7 +1637,7 @@ pub(crate) fn wire_settings_callbacks(
                         ),
                         Err(err) => {
                             notify_settings(&mut st, err);
-                            sync_settings_to_window(&st);
+                            sync_settings_to_window(&mut st);
                         }
                     }
                 }
@@ -1431,7 +1701,7 @@ pub(crate) fn wire_settings_callbacks(
                         ),
                         Err(err) => {
                             notify_settings(&mut st, err);
-                            sync_settings_to_window(&st);
+                            sync_settings_to_window(&mut st);
                         }
                     }
                 }
@@ -1495,7 +1765,7 @@ pub(crate) fn wire_settings_callbacks(
                         ),
                         Err(err) => {
                             notify_settings(&mut st, err);
-                            sync_settings_to_window(&st);
+                            sync_settings_to_window(&mut st);
                         }
                     }
                 }
@@ -1571,9 +1841,9 @@ pub(crate) fn wire_settings_callbacks(
                     }
                     "pauseClip" => {
                         let msg = if st.settings.capture_paused {
-                            "已关闭剪贴板自动监听"
+                            "已关闭粘贴板自动监听"
                         } else {
-                            "已开启剪贴板自动监听"
+                            "已开启粘贴板自动监听"
                         };
                         notify_settings(&mut st, msg);
                     }
@@ -1581,7 +1851,7 @@ pub(crate) fn wire_settings_callbacks(
                 },
                 Err(e) => {
                     notify_settings(&mut st, e);
-                    sync_settings_to_window(&st);
+                    sync_settings_to_window(&mut st);
                 }
             }
         });
@@ -1610,7 +1880,7 @@ pub(crate) fn wire_settings_callbacks(
             next.max_history = clamped;
             if let Err(e) = commit_settings(&mut st, &island, next) {
                 notify_settings(&mut st, e);
-                sync_settings_to_window(&st);
+                sync_settings_to_window(&mut st);
             } else {
                 st.pending_prune_at = Some(Instant::now() + Duration::from_millis(650));
             }

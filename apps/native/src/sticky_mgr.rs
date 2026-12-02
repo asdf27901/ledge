@@ -4,12 +4,14 @@ use crate::annotator::{
 use crate::chibi_engine::{pixmap_to_slint_image, rgba_to_premul_pixmap, ChibiEvent, BUILTIN_PRESETS};
 use crate::clipboard_ctrl::{cap_display_text, MAX_DISPLAY_CHARS};
 use crate::island_ctrl::notify_island;
+use crate::msg_ctrl::{accent_hex_to_slint_color, pin_message_to_sticky_at};
 use crate::state::{
     bench_log, extract_hwnd, kind_label, resolved_is_dark, AppCore, AppMsg, StickyRuntime,
+    TearOffPayload,
 };
 use crate::{IslandWindow, SettingsWindow, StickyNoteWindow, Theme};
 
-use ledge_core::{AppSettings, ClipKind, DesktopStickyRecord};
+use ledge_core::{AppSettings, ClipKind, DesktopStickyRecord, MsgAppKind};
 use ledge_storage::LedgeDb;
 use slint::{ComponentHandle, Image};
 use std::cell::RefCell;
@@ -55,10 +57,12 @@ pub(crate) fn opacity_for_level(level: u8) -> f32 {
 
 pub(crate) fn pick_guardian_key_for_index(s: &AppSettings, idx: usize) -> String {
     match s.sticky_guardian_char.as_str() {
-        "sylphy" | "roxy" | "rudeus" | "eris" => return s.sticky_guardian_char.clone(),
+        "sylphy" | "roxy" | "rudeus" | "eris" | "frieren" | "lanyangyang" => {
+            return s.sticky_guardian_char.clone()
+        }
         _ => {}
     }
-    let mut keys: Vec<&'static str> = Vec::with_capacity(4);
+    let mut keys: Vec<&'static str> = Vec::with_capacity(6);
     if s.characters.sylphy {
         keys.push("sylphy");
     }
@@ -71,8 +75,14 @@ pub(crate) fn pick_guardian_key_for_index(s: &AppSettings, idx: usize) -> String
     if s.characters.eris {
         keys.push("eris");
     }
+    if s.characters.frieren {
+        keys.push("frieren");
+    }
+    if s.characters.lanyangyang {
+        keys.push("lanyangyang");
+    }
     if keys.is_empty() {
-        keys = vec!["sylphy", "roxy", "rudeus", "eris"];
+        keys = vec!["sylphy", "roxy", "rudeus", "eris", "frieren", "lanyangyang"];
     }
     keys[idx % keys.len()].to_string()
 }
@@ -93,6 +103,8 @@ pub(crate) fn guardian_display_name(s: &AppSettings, key: &str) -> String {
             "roxy" => "水系魔法师".to_string(),
             "rudeus" => "冒险者法师".to_string(),
             "eris" => "绯红剑士".to_string(),
+            "frieren" => "芙莉莲".to_string(),
+            "lanyangyang" => "懒羊羊".to_string(),
             _ => "白发精灵法师".to_string(),
         })
 }
@@ -102,6 +114,8 @@ pub(crate) fn sync_guardian_names_to_settings(sw: &SettingsWindow, s: &AppSettin
     sw.set_guardian_name_roxy(guardian_display_name(s, "roxy").into());
     sw.set_guardian_name_rudeus(guardian_display_name(s, "rudeus").into());
     sw.set_guardian_name_eris(guardian_display_name(s, "eris").into());
+    sw.set_guardian_name_frieren(guardian_display_name(s, "frieren").into());
+    sw.set_guardian_name_lanyangyang(guardian_display_name(s, "lanyangyang").into());
 }
 
 pub(crate) fn apply_sticky_guardian_setting(st: &mut AppCore, enabled: bool, force_pose: Option<u8>) {
@@ -230,8 +244,31 @@ pub(crate) fn restore_persisted_stickies(
     let g_delta = (34.0 * scale).round() as i32;
     let mut sanitized = false;
     for (idx, mut rec) in records.into_iter().enumerate() {
-        let cw = rec.width.clamp(min_w, max_w);
-        let ch = rec.height.clamp(min_h, max_h);
+        if rec.msg_app_kind.is_empty() && rec.id.starts_with("msg-sticky-") {
+            rec.msg_app_kind = if rec.kind_label == "微信" {
+                "wechat".to_string()
+            } else if rec.kind_label == "飞书" {
+                "feishu".to_string()
+            } else {
+                "other".to_string()
+            };
+            for prefix in ["飞书 · ", "微信 · "] {
+                if let Some(stripped) = rec.title.strip_prefix(prefix) {
+                    rec.title = stripped.to_string();
+                    break;
+                }
+            }
+            sanitized = true;
+        }
+        let is_msg = !rec.msg_app_kind.is_empty();
+        let eff_min_w = if is_msg { (300.0 * scale).round() as i32 } else { min_w };
+        let eff_min_h = if is_msg {
+            (148.0 * scale).round() as i32 + if rec.guardian_key.is_some() { g_delta } else { 0 }
+        } else {
+            min_h
+        };
+        let cw = rec.width.clamp(eff_min_w, max_w);
+        let ch = rec.height.clamp(eff_min_h, max_h);
         if cw != rec.width || ch != rec.height {
             rec.width = cw;
             rec.height = ch;
@@ -278,7 +315,7 @@ pub(crate) fn restore_persisted_stickies(
 pub(crate) fn handle_tearoff_drag_result(
     core: &Rc<RefCell<AppCore>>,
     island_weak: &slint::Weak<IslandWindow>,
-    clip_id: &str,
+    payload: TearOffPayload,
     cursor: Option<(i32, i32, bool)>,
 ) {
     let Some((cx, cy, still_pressed)) = cursor else {
@@ -290,7 +327,178 @@ pub(crate) fn handle_tearoff_drag_result(
         }
         return;
     };
-    pin_clip_to_desktop_at(core, island_weak, clip_id, cx, cy, still_pressed);
+    match payload {
+        TearOffPayload::Clip(clip_id) => {
+            pin_clip_to_desktop_at(core, island_weak, &clip_id, cx, cy, still_pressed);
+        }
+        TearOffPayload::Message(msg_id) => {
+            pin_message_to_sticky_at(core, island_weak, &msg_id, Some((cx, cy, still_pressed)));
+        }
+        TearOffPayload::Note(text) => {
+            pin_note_to_desktop_at(core, island_weak, &text, cx, cy, still_pressed);
+        }
+    }
+}
+
+pub(crate) fn pin_note_to_desktop_at(
+    core: &Rc<RefCell<AppCore>>,
+    island_weak: &slint::Weak<IslandWindow>,
+    raw_text: &str,
+    cursor_x: i32,
+    cursor_y: i32,
+    still_pressed: bool,
+) {
+    let text = raw_text.trim();
+    if text.is_empty() {
+        core.borrow()
+            .is_sticky_dragging
+            .store(false, Ordering::Release);
+        return;
+    }
+    let record = {
+        let st = core.borrow();
+        let scale = if st.island_hwnd != 0 {
+            ledge_win32::window::window_scale_factor(st.island_hwnd)
+        } else {
+            1.0
+        };
+        let guardian_key = if st.settings.sticky_guardian {
+            Some(pick_guardian_key_for_index(&st.settings, st.stickies.len()))
+        } else {
+            None
+        };
+        let g_extra = if guardian_key.is_some() {
+            (34.0 * scale).round() as i32
+        } else {
+            0
+        };
+        let (logical_w, logical_h) = compute_sticky_logical_size(false, text, text.len(), 0, 0);
+        let init_w = (logical_w * scale).round() as i32;
+        let init_h = (logical_h * scale).round() as i32 + g_extra;
+        let first_line = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("随手便签");
+        let title: String = first_line.chars().take(18).collect();
+        DesktopStickyRecord {
+            id: format!("note-sticky-{}", Uuid::new_v4().simple()),
+            clip_id: String::new(),
+            title,
+            kind_label: "便签".into(),
+            is_image: false,
+            text: cap_display_text(text, text.len()),
+            x: cursor_x - init_w / 2,
+            y: (cursor_y - (20.0 * scale).round() as i32 - g_extra).max(0),
+            width: init_w,
+            height: init_h,
+            always_on_top: true,
+            folded: false,
+            opacity_level: 0,
+            guardian_key,
+            guardian_pose: st.settings.sticky_guardian_pose % 4,
+            msg_app_kind: String::new(),
+            msg_time: String::new(),
+            msg_is_vip: false,
+            msg_accent_hex: String::new(),
+            file_path: String::new(),
+            file_size_label: String::new(),
+        }
+    };
+    spawn_desktop_sticky(core, island_weak, record, None, true, still_pressed);
+    if let Some(isl) = island_weak.upgrade() {
+        let mut st = core.borrow_mut();
+        st.chibi.trigger_event(ChibiEvent::StickyPinned);
+        st.outer_fx.trigger_event_burst(540.0, 28.0, "#10b981", 14);
+        notify_island(&mut st, &isl, "便签已贴到桌面");
+    }
+}
+
+pub(crate) fn pin_file_to_desktop_at(
+    core: &Rc<RefCell<AppCore>>,
+    island_weak: &slint::Weak<IslandWindow>,
+    file_path: &str,
+    file_name: &str,
+    size_label: &str,
+    cursor_x: i32,
+    cursor_y: i32,
+) {
+    // If this exact file is already pinned, just move it to the drop point!
+    {
+        let mut st = core.borrow_mut();
+        if let Some(sr) = st
+            .stickies
+            .iter_mut()
+            .find(|s| s.record.file_path.eq_ignore_ascii_case(file_path))
+        {
+            let nx = cursor_x - sr.record.width / 2;
+            let ny = (cursor_y - sr.record.height / 2).max(0);
+            sr.record.x = nx;
+            sr.record.y = ny;
+            if sr.hwnd != 0 {
+                ledge_win32::window::set_window_pos_size(
+                    sr.hwnd,
+                    nx,
+                    ny,
+                    sr.record.width,
+                    sr.record.height,
+                );
+            }
+            save_stickies_to_disk(&st);
+            return;
+        }
+    }
+
+    let record = {
+        let st = core.borrow();
+        let scale = if st.island_hwnd != 0 {
+            ledge_win32::window::window_scale_factor(st.island_hwnd)
+        } else {
+            1.0
+        };
+        let guardian_key = if st.settings.sticky_guardian {
+            Some(pick_guardian_key_for_index(&st.settings, st.stickies.len()))
+        } else {
+            None
+        };
+        let g_extra = if guardian_key.is_some() {
+            (34.0 * scale).round() as i32
+        } else {
+            0
+        };
+        let init_w = (348.0 * scale).round() as i32;
+        let init_h = (132.0 * scale).round() as i32 + g_extra;
+        DesktopStickyRecord {
+            id: format!("file-sticky-{}", Uuid::new_v4().simple()),
+            clip_id: String::new(),
+            title: "文件贴片".into(),
+            kind_label: "文件".into(),
+            is_image: false,
+            text: file_name.to_string(),
+            x: cursor_x - init_w / 2,
+            y: (cursor_y - init_h / 2).max(0),
+            width: init_w,
+            height: init_h,
+            always_on_top: true,
+            folded: false,
+            opacity_level: 0,
+            guardian_key,
+            guardian_pose: st.settings.sticky_guardian_pose % 4,
+            msg_app_kind: String::new(),
+            msg_time: String::new(),
+            msg_is_vip: false,
+            msg_accent_hex: String::new(),
+            file_path: file_path.to_string(),
+            file_size_label: size_label.to_string(),
+        }
+    };
+    spawn_desktop_sticky(core, island_weak, record, None, true, false);
+    if let Some(isl) = island_weak.upgrade() {
+        let mut st = core.borrow_mut();
+        st.chibi.trigger_event(ChibiEvent::StickyPinned);
+        st.outer_fx.trigger_event_burst(540.0, 28.0, "#f59e0b", 14);
+        notify_island(&mut st, &isl, "文件已贴到桌面");
+    }
 }
 
 pub(crate) fn pin_clip_to_desktop_at(
@@ -427,6 +635,12 @@ pub(crate) fn pin_clip_to_desktop_at(
             opacity_level: 0,
             guardian_key,
             guardian_pose: st.settings.sticky_guardian_pose % 4,
+            msg_app_kind: String::new(),
+            msg_time: String::new(),
+            msg_is_vip: false,
+            msg_accent_hex: String::new(),
+            file_path: String::new(),
+            file_size_label: String::new(),
         };
         (rec, img_opt)
     };
@@ -623,7 +837,7 @@ pub(crate) fn spawn_desktop_sticky(
 ) {
     let t_spawn = Instant::now();
     let sticky_id = record.id.clone();
-    let (reused_win, dark) = {
+    let (reused_win, dark, msg_icon, msg_has_icon, msg_accent_col, file_icon, file_has_icon) = {
         let mut st = core.borrow_mut();
         let w = if !st.spare_sticky_prewarming {
             st.spare_sticky.take()
@@ -633,7 +847,55 @@ pub(crate) fn spawn_desktop_sticky(
         if w.is_none() {
             st.creating_sticky_flag.store(true, Ordering::Release);
         }
-        (w, resolved_is_dark(&st.settings, st.system_dark))
+        let (mi, mhi, mcol) = if !record.msg_app_kind.is_empty() {
+            let src_opt = st
+                .settings
+                .messaging
+                .resolved_sources()
+                .into_iter()
+                .find(|s| s.id == record.msg_app_kind);
+            let hints = src_opt
+                .as_ref()
+                .map(|s| s.process_hints.clone())
+                .unwrap_or_default();
+            let accent_hex = if !record.msg_accent_hex.is_empty() {
+                record.msg_accent_hex.clone()
+            } else if let Some(s) = &src_opt {
+                s.effective_accent_hex().to_string()
+            } else if record.msg_app_kind == "wechat" {
+                "#10b981".into()
+            } else {
+                "#0ea5e9".into()
+            };
+            let (img, has) =
+                st.chibi
+                    .source_icon_slint_image(&record.msg_app_kind, &hints, &accent_hex);
+            (img, has, accent_hex_to_slint_color(&accent_hex))
+        } else {
+            (Image::default(), false, accent_hex_to_slint_color("#0ea5e9"))
+        };
+        let (fi, fhi) = if !record.file_path.is_empty() {
+            if let Some(ext) = ledge_win32::icon::extract_file_shell_icon(&record.file_path) {
+                if let Some(pm) = rgba_to_premul_pixmap(ext.width, ext.height, &ext.rgba) {
+                    (pixmap_to_slint_image(&pm), true)
+                } else {
+                    (Image::default(), false)
+                }
+            } else {
+                (Image::default(), false)
+            }
+        } else {
+            (Image::default(), false)
+        };
+        (
+            w,
+            resolved_is_dark(&st.settings, st.system_dark),
+            mi,
+            mhi,
+            mcol,
+            fi,
+            fhi,
+        )
     };
 
     let from_pool = reused_win.is_some();
@@ -664,6 +926,16 @@ pub(crate) fn spawn_desktop_sticky(
     win.set_note_text(record.text.clone().into());
     win.set_is_image(record.is_image);
     win.set_note_image(init_img);
+    win.set_msg_app_kind(record.msg_app_kind.clone().into());
+    win.set_msg_time(record.msg_time.clone().into());
+    win.set_msg_is_vip(record.msg_is_vip);
+    win.set_msg_app_icon(msg_icon);
+    win.set_msg_has_icon(msg_has_icon);
+    win.set_msg_accent_color(msg_accent_col);
+    win.set_file_path(record.file_path.clone().into());
+    win.set_file_size_label(record.file_size_label.clone().into());
+    win.set_file_icon(file_icon);
+    win.set_file_has_icon(file_has_icon);
     win.set_folded(record.folded);
     win.set_card_opacity(opacity_for_level(record.opacity_level));
     win.set_toast_msg("".into());
@@ -948,6 +1220,8 @@ pub(crate) fn spawn_desktop_sticky(
                 Some("sylphy") => "roxy".into(),
                 Some("roxy") => "rudeus".into(),
                 Some("rudeus") => "eris".into(),
+                Some("eris") => "frieren".into(),
+                Some("frieren") => "lanyangyang".into(),
                 _ => "sylphy".into(),
             };
             let label = format!("{}守卫中", guardian_display_name(&st.settings, &next_key));
@@ -1246,6 +1520,15 @@ pub(crate) fn spawn_desktop_sticky(
                     removed.win.set_note_text("".into());
                     removed.win.set_is_image(false);
                     removed.win.set_note_image(Image::default());
+                    removed.win.set_msg_app_kind("".into());
+                    removed.win.set_msg_time("".into());
+                    removed.win.set_msg_is_vip(false);
+                    removed.win.set_msg_app_icon(Image::default());
+                    removed.win.set_msg_has_icon(false);
+                    removed.win.set_file_path("".into());
+                    removed.win.set_file_size_label("".into());
+                    removed.win.set_file_icon(Image::default());
+                    removed.win.set_file_has_icon(false);
                     removed.win.set_folded(false);
                     removed.win.set_toast_msg("".into());
                     removed.win.set_has_guardian(false);
@@ -1268,6 +1551,89 @@ pub(crate) fn spawn_desktop_sticky(
         };
         let close_fn2 = close_fn.clone();
         win.on_close_sticky(close_fn);
+        {
+            let c = core.clone();
+            let sid = sticky_id.clone();
+            win.on_open_msg_app(move || {
+                let mut st = c.borrow_mut();
+                let sources = st.settings.messaging.resolved_sources();
+                let Some(sr) = st.stickies.iter_mut().find(|s| s.record.id == sid) else {
+                    return;
+                };
+                let (label, hints) = if let Some(src) =
+                    sources.iter().find(|s| s.id == sr.record.msg_app_kind)
+                {
+                    (src.name.clone(), src.process_hints.clone())
+                } else {
+                    let kind = match sr.record.msg_app_kind.as_str() {
+                        "feishu" => MsgAppKind::Feishu,
+                        "wechat" => MsgAppKind::WeChat,
+                        _ => MsgAppKind::Other,
+                    };
+                    (kind.display_name().to_string(), kind.default_process_hints())
+                };
+                if !hints.is_empty() && ledge_win32::window::focus_app_by_process_hints(&hints) {
+                    sr.win.set_toast_msg(format!("已切到 {}", label).into());
+                    sr.toast_until = Some(Instant::now() + Duration::from_millis(1200));
+                } else {
+                    sr.win.set_toast_msg("未找到运行中的应用窗口".into());
+                    sr.toast_until = Some(Instant::now() + Duration::from_millis(1600));
+                }
+            });
+        }
+        {
+            let c = core.clone();
+            let sid = sticky_id.clone();
+            win.on_open_file(move || {
+                let mut st = c.borrow_mut();
+                let Some(sr) = st.stickies.iter_mut().find(|s| s.record.id == sid) else {
+                    return;
+                };
+                if let Err(e) = ledge_win32::files::open_file_default(&sr.record.file_path) {
+                    sr.win.set_toast_msg(e.to_string().into());
+                    sr.toast_until = Some(Instant::now() + Duration::from_millis(1800));
+                }
+            });
+        }
+        {
+            let c = core.clone();
+            let sid = sticky_id.clone();
+            win.on_reveal_file(move || {
+                let mut st = c.borrow_mut();
+                let Some(sr) = st.stickies.iter_mut().find(|s| s.record.id == sid) else {
+                    return;
+                };
+                if let Err(e) = ledge_win32::files::reveal_file_in_explorer(&sr.record.file_path) {
+                    sr.win.set_toast_msg(e.to_string().into());
+                    sr.toast_until = Some(Instant::now() + Duration::from_millis(1800));
+                }
+            });
+        }
+        {
+            let c = core.clone();
+            let sid = sticky_id.clone();
+            win.on_drag_file_out(move || {
+                let path = {
+                    let st = c.borrow();
+                    st.stickies
+                        .iter()
+                        .find(|s| s.record.id == sid)
+                        .map(|s| s.record.file_path.clone())
+                        .unwrap_or_default()
+                };
+                if path.is_empty() {
+                    return;
+                }
+                let outcome = ledge_win32::files::start_smart_file_drag(&path, false);
+                if matches!(outcome, ledge_win32::files::SmartFileDragOutcome::DroppedExternal) {
+                    let mut st = c.borrow_mut();
+                    if let Some(sr) = st.stickies.iter_mut().find(|s| s.record.id == sid) {
+                        sr.win.set_toast_msg("已发送文件".into());
+                        sr.toast_until = Some(Instant::now() + Duration::from_millis(1400));
+                    }
+                }
+            });
+        }
         win.window().on_close_requested(move || {
             close_fn2();
             slint::CloseRequestResponse::HideWindow

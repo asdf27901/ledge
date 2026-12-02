@@ -1,7 +1,9 @@
 pub mod clipboard;
 pub mod files;
+pub mod icon;
 pub mod input_rhythm;
 pub mod monitor;
+pub mod notifications;
 pub mod paste;
 pub mod startup;
 pub mod window;

@@ -496,7 +496,7 @@ pub(crate) fn open_clip_in_json_tool(st: &mut AppCore, island: &IslandWindow, cl
     island.set_json_sidebar_open(false);
     set_island_expanded(st, island, true, false);
     if let Some(raw) = full {
-        spawn_json_parse(st, island, raw, "剪贴板记录".into(), None);
+        spawn_json_parse(st, island, raw, "粘贴板记录".into(), None);
     }
 }
 

@@ -1,6 +1,6 @@
 import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
-import { Theme, RosterRow, AppDockRuleRow } from "theme.slint";
-import { ActionBtn, GhostBtn, SelectDropdown, MiniToggle, SwitchBtn, NavMenuBtn, WidgetToggleCard, MatteDivider } from "widgets.slint";
+import { Theme, RosterRow, AppDockRuleRow, MsgSourceRow } from "theme.slint";
+import { ActionBtn, GhostBtn, SoftPill, SelectDropdown, MiniToggle, SwitchBtn, NavMenuBtn, WidgetToggleCard, MatteDivider } from "widgets.slint";
 
 export component SettingsWindow inherits Window {
     title: "Ledge · 偏好设置";
@@ -54,6 +54,8 @@ export component SettingsWindow inherits Window {
     in property <string> guardian-name-roxy: "水系魔法师";
     in property <string> guardian-name-rudeus: "冒险者法师";
     in property <string> guardian-name-eris: "绯红剑士";
+    in property <string> guardian-name-frieren: "芙莉莲";
+    in property <string> guardian-name-lanyangyang: "懒羊羊";
     in-out property <string> preview-target: "sylphy";
     in-out property <string> preview-action-target: "";
     in-out property <string> preview-action-id: "auto";
@@ -71,9 +73,25 @@ export component SettingsWindow inherits Window {
     in property <bool> w-net: false;
     in property <bool> w-captures: true;
     in property <bool> w-files: true;
+    in property <bool> w-messages: true;
     in property <bool> w-latest-clip: false;
     in property <bool> w-note-line: false;
     in-out property <string> w-custom-note: "";
+
+    // Messaging (Dynamic Multi-Source)
+    in property <image> icon-feishu;
+    in property <image> icon-wechat;
+    in property <[MsgSourceRow]> msg-sources;
+    in property <[string]> running-msg-apps;
+    in-out property <string> custom-msg-app-input: "";
+    in property <bool> m-enabled: true;
+    in property <bool> m-feishu: true;
+    in property <bool> m-wechat: true;
+    in property <bool> m-other: false;
+    in property <bool> m-privacy: false;
+    in property <bool> m-flow-shield: true;
+    in-out property <string> m-vip-keywords: "";
+    in property <string> m-live-status: "";
 
     // Notifications
     in property <bool> n-json-capture: true;
@@ -157,6 +175,13 @@ export component SettingsWindow inherits Window {
     callback set-notify-min-kb(int);
     callback set-notify-duration(int);
     callback test-notify-preview();
+    callback toggle-msg-setting(string);
+    callback toggle-msg-source(string);
+    callback add-custom-msg-source(string);
+    callback remove-custom-msg-source(string);
+    callback refresh-running-msg-apps();
+    callback set-msg-vip-keywords(string);
+    callback simulate-msg(string);
     callback set-hydrate-interval(int);
     callback set-hydrate-idle-reset(int);
     callback test-hydrate-reminder();
@@ -866,126 +891,172 @@ export component SettingsWindow inherits Window {
                                         HorizontalLayout {
                                             alignment: space-between;
                                             Text { text: "动作演练场"; color: Theme.text; font-size: 12px; font-weight: 500; vertical-alignment: center; }
-                                            HorizontalLayout {
-                                                spacing: 5px;
-                                                for tgt in [
-                                                    { id: "all", lbl: "通用" },
-                                                    { id: "sylphy", lbl: root.guardian-name-sylphy },
-                                                    { id: "roxy", lbl: root.guardian-name-roxy },
-                                                    { id: "rudeus", lbl: root.guardian-name-rudeus },
-                                                    { id: "eris", lbl: root.guardian-name-eris },
-                                                ] : ActionBtn {
-                                                    compact: true;
-                                                    label: tgt.lbl;
-                                                    active: root.preview-target == tgt.id;
-                                                    clicked => { root.preview-target = tgt.id; }
-                                                }
-                                                if root.preview-action-id != "auto" : ActionBtn {
-                                                    compact: true;
-                                                    label: "恢复自动";
-                                                    clicked => { root.set-action-preview("all", "auto"); }
-                                                }
+                                            if root.preview-action-id != "auto" : ActionBtn {
+                                                compact: true;
+                                                label: "恢复自动";
+                                                clicked => { root.set-action-preview("all", "auto"); }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            alignment: start;
+                                            for tgt in [
+                                                { id: "all", lbl: "通用" },
+                                                { id: "sylphy", lbl: root.guardian-name-sylphy },
+                                                { id: "roxy", lbl: root.guardian-name-roxy },
+                                                { id: "rudeus", lbl: root.guardian-name-rudeus },
+                                                { id: "eris", lbl: root.guardian-name-eris },
+                                                { id: "frieren", lbl: root.guardian-name-frieren },
+                                                { id: "lanyangyang", lbl: root.guardian-name-lanyangyang },
+                                            ] : ActionBtn {
+                                                compact: true;
+                                                label: tgt.lbl;
+                                                active: root.preview-target == tgt.id;
+                                                clicked => { root.preview-target = tgt.id; }
                                             }
                                         }
 
-                                        // Tab: 通用动作（全员演练，不与人物专属技能堆在一起）
-                                        if root.preview-target == "all" : VerticalLayout {
-                                            spacing: 6px;
-                                            HorizontalLayout {
+                                        Rectangle {
+                                            border-radius: 8px;
+                                            border-width: 1px;
+                                            border-color: Theme.line;
+                                            background: Theme.sub;
+                                            VerticalLayout {
+                                                padding: 8px;
                                                 spacing: 6px;
-                                                alignment: start;
-                                                for act in [
-                                                    { id: "run", lbl: "慢跑" },
-                                                    { id: "sprint", lbl: "冲刺" },
-                                                    { id: "hop", lbl: "跳跃" },
-                                                    { id: "wave", lbl: "挥手" },
-                                                    { id: "dash", lbl: "滑步" },
-                                                    { id: "peek", lbl: "张望" },
-                                                    { id: "sit", lbl: "歇息" },
-                                                ] : ActionBtn {
-                                                    compact: true;
-                                                    label: act.lbl;
-                                                    active: root.preview-action-id == act.id && root.preview-action-target == "all";
-                                                    clicked => { root.set-action-preview("all", act.id); }
+
+                                                // Tab: 通用动作（全员演练，不与人物专属技能堆在一起）
+                                                if root.preview-target == "all" : VerticalLayout {
+                                                    spacing: 6px;
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        alignment: start;
+                                                        for act in [
+                                                            { id: "run", lbl: "慢跑" },
+                                                            { id: "sprint", lbl: "冲刺" },
+                                                            { id: "hop", lbl: "跳跃" },
+                                                            { id: "wave", lbl: "挥手" },
+                                                            { id: "dash", lbl: "滑步" },
+                                                            { id: "peek", lbl: "张望" },
+                                                            { id: "sit", lbl: "歇息" },
+                                                        ] : ActionBtn {
+                                                            compact: true;
+                                                            label: act.lbl;
+                                                            active: root.preview-action-id == act.id && root.preview-action-target == "all";
+                                                            clicked => { root.set-action-preview("all", act.id); }
+                                                        }
+                                                    }
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        alignment: start;
+                                                        for act in [
+                                                            { id: "typing_burst", lbl: "打字连击动效" },
+                                                            { id: "hydrate", lbl: "久坐喝水提醒" },
+                                                        ] : ActionBtn {
+                                                            compact: true;
+                                                            label: act.lbl;
+                                                            active: root.preview-action-id == act.id && root.preview-action-target == "all";
+                                                            clicked => { root.set-action-preview("all", act.id); }
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                alignment: start;
-                                                for act in [
-                                                    { id: "typing_burst", lbl: "打字连击动效" },
-                                                    { id: "hydrate", lbl: "久坐喝水提醒" },
-                                                ] : ActionBtn {
-                                                    compact: true;
-                                                    label: act.lbl;
-                                                    active: root.preview-action-id == act.id && root.preview-action-target == "all";
-                                                    clicked => { root.set-action-preview("all", act.id); }
+
+                                                // Exclusive character signature skills (1 crisp row per character!)
+                                                if root.preview-target == "sylphy" : HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: start;
+                                                    for act in [
+                                                        { id: "sylphy_glide", lbl: "风之滑翔" },
+                                                        { id: "sylphy_heal", lbl: "治愈绽放" },
+                                                        { id: "sylphy_barrier", lbl: "无咏唱结界" },
+                                                        { id: "sylphy_blade", lbl: "风刃连斩" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: act.lbl;
+                                                        active: root.preview-action-id == act.id && root.preview-action-target == "sylphy";
+                                                        clicked => { root.set-action-preview("sylphy", act.id); }
+                                                    }
                                                 }
-                                            }
-                                        }
 
-                                        // Exclusive character signature skills (1 crisp row per character!)
-                                        if root.preview-target == "sylphy" : HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for act in [
-                                                { id: "sylphy_glide", lbl: "风之滑翔" },
-                                                { id: "sylphy_heal", lbl: "治愈绽放" },
-                                                { id: "sylphy_barrier", lbl: "无咏唱结界" },
-                                                { id: "sylphy_blade", lbl: "风刃连斩" },
-                                            ] : ActionBtn {
-                                                compact: true;
-                                                label: act.lbl;
-                                                active: root.preview-action-id == act.id && root.preview-action-target == "sylphy";
-                                                clicked => { root.set-action-preview("sylphy", act.id); }
-                                            }
-                                        }
+                                                if root.preview-target == "roxy" : HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: start;
+                                                    for act in [
+                                                        { id: "roxy_lightning", lbl: "雷光积雨云" },
+                                                        { id: "roxy_icicle", lbl: "冰柱齐射" },
+                                                        { id: "roxy_circle", lbl: "水圣魔法阵" },
+                                                        { id: "roxy_blink", lbl: "帽檐眨眼" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: act.lbl;
+                                                        active: root.preview-action-id == act.id && root.preview-action-target == "roxy";
+                                                        clicked => { root.set-action-preview("roxy", act.id); }
+                                                    }
+                                                }
 
-                                        if root.preview-target == "roxy" : HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for act in [
-                                                { id: "roxy_lightning", lbl: "雷光积雨云" },
-                                                { id: "roxy_icicle", lbl: "冰柱齐射" },
-                                                { id: "roxy_circle", lbl: "水圣魔法阵" },
-                                                { id: "roxy_blink", lbl: "帽檐眨眼" },
-                                            ] : ActionBtn {
-                                                compact: true;
-                                                label: act.lbl;
-                                                active: root.preview-action-id == act.id && root.preview-action-target == "roxy";
-                                                clicked => { root.set-action-preview("roxy", act.id); }
-                                            }
-                                        }
+                                                if root.preview-target == "rudeus" : HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: start;
+                                                    for act in [
+                                                        { id: "rudeus_cannon", lbl: "无咏唱岩炮弹" },
+                                                        { id: "rudeus_quagmire", lbl: "泥沼术" },
+                                                        { id: "rudeus_eye", lbl: "预见之眼" },
+                                                        { id: "rudeus_pillar", lbl: "土柱突刺" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: act.lbl;
+                                                        active: root.preview-action-id == act.id && root.preview-action-target == "rudeus";
+                                                        clicked => { root.set-action-preview("rudeus", act.id); }
+                                                    }
+                                                }
 
-                                        if root.preview-target == "rudeus" : HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for act in [
-                                                { id: "rudeus_cannon", lbl: "无咏唱岩炮弹" },
-                                                { id: "rudeus_quagmire", lbl: "泥沼术" },
-                                                { id: "rudeus_eye", lbl: "预见之眼" },
-                                                { id: "rudeus_pillar", lbl: "土柱突刺" },
-                                            ] : ActionBtn {
-                                                compact: true;
-                                                label: act.lbl;
-                                                active: root.preview-action-id == act.id && root.preview-action-target == "rudeus";
-                                                clicked => { root.set-action-preview("rudeus", act.id); }
-                                            }
-                                        }
+                                                if root.preview-target == "eris" : HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: start;
+                                                    for act in [
+                                                        { id: "eris_sword", lbl: "光之太刀" },
+                                                        { id: "eris_maddog", lbl: "狂犬三连斩" },
+                                                        { id: "eris_touki", lbl: "绯红斗气" },
+                                                        { id: "eris_tsundere", lbl: "傲娇跺脚" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: act.lbl;
+                                                        active: root.preview-action-id == act.id && root.preview-action-target == "eris";
+                                                        clicked => { root.set-action-preview("eris", act.id); }
+                                                    }
+                                                }
 
-                                        if root.preview-target == "eris" : HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for act in [
-                                                { id: "eris_sword", lbl: "光之太刀" },
-                                                { id: "eris_maddog", lbl: "狂犬三连斩" },
-                                                { id: "eris_touki", lbl: "绯红斗气" },
-                                                { id: "eris_tsundere", lbl: "傲娇跺脚" },
-                                            ] : ActionBtn {
-                                                compact: true;
-                                                label: act.lbl;
-                                                active: root.preview-action-id == act.id && root.preview-action-target == "eris";
-                                                clicked => { root.set-action-preview("eris", act.id); }
+                                                if root.preview-target == "frieren" : HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: start;
+                                                    for act in [
+                                                        { id: "frieren_zoltraak", lbl: "佐尔特拉克" },
+                                                        { id: "frieren_flower", lbl: "花田魔法" },
+                                                        { id: "frieren_mimic", lbl: "宝箱怪" },
+                                                        { id: "frieren_sleepy", lbl: "睡懒觉" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: act.lbl;
+                                                        active: root.preview-action-id == act.id && root.preview-action-target == "frieren";
+                                                        clicked => { root.set-action-preview("frieren", act.id); }
+                                                    }
+                                                }
+
+                                                if root.preview-target == "lanyangyang" : HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: start;
+                                                    for act in [
+                                                        { id: "lan_nap", lbl: "云朵午睡" },
+                                                        { id: "lan_snack", lbl: "零食大餐" },
+                                                        { id: "lan_panic", lbl: "灰太狼来了" },
+                                                        { id: "lan_bounce", lbl: "冰淇淋跳" },
+                                                    ] : ActionBtn {
+                                                        compact: true;
+                                                        label: act.lbl;
+                                                        active: root.preview-action-id == act.id && root.preview-action-target == "lanyangyang";
+                                                        clicked => { root.set-action-preview("lanyangyang", act.id); }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1124,7 +1195,7 @@ export component SettingsWindow inherits Window {
                                         spacing: 8px;
                                         Text { text: "默认守卫角色"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
                                         HorizontalLayout {
-                                            spacing: 6px;
+                                            spacing: 5px;
                                             alignment: start;
                                             for gc in [
                                                 { id: "auto", lbl: "自动轮换" },
@@ -1132,6 +1203,8 @@ export component SettingsWindow inherits Window {
                                                 { id: "roxy", lbl: root.guardian-name-roxy },
                                                 { id: "rudeus", lbl: root.guardian-name-rudeus },
                                                 { id: "eris", lbl: root.guardian-name-eris },
+                                                { id: "frieren", lbl: root.guardian-name-frieren },
+                                                { id: "lanyangyang", lbl: root.guardian-name-lanyangyang },
                                             ] : ActionBtn {
                                                 compact: true;
                                                 label: gc.lbl;
@@ -1382,6 +1455,16 @@ export component SettingsWindow inherits Window {
                                             clicked => { root.toggle-pill-widget("noteLine"); }
                                         }
                                     }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        WidgetToggleCard {
+                                            horizontal-stretch: 1;
+                                            label: "未读消息";
+                                            on: root.w-messages;
+                                            clicked => { root.toggle-pill-widget("messages"); }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
                                 }
                             }
 
@@ -1435,6 +1518,307 @@ export component SettingsWindow inherits Window {
                                 VerticalLayout {
                                     padding: 18px;
                                     spacing: 12px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text { text: "消息联动"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                                            Text { text: "多来源零侵入监听 · 全员角色动效"; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            MiniToggle {
+                                                on: root.m-enabled;
+                                                clicked => { root.toggle-msg-setting("enabled"); }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    VerticalLayout {
+                                        spacing: 10px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: "监听来源（点击开关）"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+                                            SoftPill {
+                                                compact: true;
+                                                label: root.m-other ? "其他系统通知 · 开" : "其他系统通知 · 关";
+                                                active: root.m-other;
+                                                accent: root.m-other;
+                                                clicked => { root.toggle-msg-setting("other"); }
+                                            }
+                                        }
+
+                                        // Responsive 4-column grid of built-in & custom watched apps with live extracted icons
+                                        Rectangle {
+                                            property <length> cell-w: max(140px, (self.width - 24px) / 4);
+                                            height: max(38px, ceil(root.msg-sources.length / 4.0) * 40px);
+                                            background: transparent;
+
+                                            for src[idx] in root.msg-sources : Rectangle {
+                                                x: mod(idx, 4) * (parent.cell-w + 8px);
+                                                y: floor(idx / 4.0) * 40px;
+                                                width: parent.cell-w;
+                                                height: 34px;
+                                                border-radius: 8px;
+                                                border-width: 1px;
+                                                border-color: src.enabled
+                                                    ? (Theme.is-dark ? #38bdf866 : #0284c766)
+                                                    : (src-ta.has-hover ? Theme.border : Theme.line);
+                                                background: src.enabled
+                                                    ? (Theme.is-dark ? #0ea5e922 : #0ea5e916)
+                                                    : (src-ta.has-hover ? Theme.hover : Theme.sub);
+
+                                                src-ta := TouchArea {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.toggle-msg-source(src.id); }
+                                                }
+
+                                                HorizontalLayout {
+                                                    padding-left: 9px;
+                                                    padding-right: 8px;
+                                                    spacing: 7px;
+
+                                                    if src.has-icon : Image {
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        source: src.icon;
+                                                        image-fit: contain;
+                                                    }
+                                                    if !src.has-icon : Rectangle {
+                                                        width: 7px;
+                                                        height: 7px;
+                                                        border-radius: 4px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        background: src.accent-color;
+                                                    }
+
+                                                    Text {
+                                                        text: src.name;
+                                                        color: src.enabled ? Theme.text : Theme.muted;
+                                                        font-size: 12px;
+                                                        font-weight: src.enabled ? 600 : 400;
+                                                        horizontal-stretch: 1;
+                                                        min-width: 0px;
+                                                        overflow: elide;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    if src.enabled : Path {
+                                                        width: 11px;
+                                                        height: 11px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        viewbox-width: 12;
+                                                        viewbox-height: 12;
+                                                        stroke: Theme.sky;
+                                                        stroke-width: 1.8px;
+                                                        stroke-line-cap: round;
+                                                        stroke-line-join: round;
+                                                        fill: transparent;
+                                                        commands: "M 2.2 6.2 L 4.8 8.8 L 9.8 3.4";
+                                                    }
+
+                                                    if !src.builtin : Rectangle {
+                                                        width: 18px;
+                                                        height: 18px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        border-radius: 4px;
+                                                        background: rm-src-ta.has-hover ? Theme.danger-bg : transparent;
+                                                        rm-src-ta := TouchArea {
+                                                            width: 100%;
+                                                            height: 100%;
+                                                            mouse-cursor: pointer;
+                                                            clicked => { root.remove-custom-msg-source(src.id); }
+                                                        }
+                                                        Text {
+                                                            text: "×";
+                                                            color: rm-src-ta.has-hover ? Theme.danger-fg : Theme.dim;
+                                                            font-size: 11px;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Add custom app row
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            LineEdit {
+                                                horizontal-stretch: 1;
+                                                height: 30px;
+                                                text <=> root.custom-msg-app-input;
+                                                placeholder-text: "输入其他应用或进程名（如 Telegram、Outlook、LINE）回车添加";
+                                                accepted(v) => { root.add-custom-msg-source(v); }
+                                            }
+                                            ActionBtn {
+                                                compact: true;
+                                                active: true;
+                                                label: "+ 添加";
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.add-custom-msg-source(root.custom-msg-app-input); }
+                                            }
+                                            GhostBtn {
+                                                compact: true;
+                                                label: "刷新运行中";
+                                                y: (parent.height - self.height) / 2;
+                                                clicked => { root.refresh-running-msg-apps(); }
+                                            }
+                                        }
+
+                                        if root.running-msg-apps.length > 0 : VerticalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "当前运行中的应用（点击一键加入监听）";
+                                                color: Theme.dim;
+                                                font-size: 11px;
+                                            }
+                                            Rectangle {
+                                                property <length> chip-w: max(140px, (self.width - 24px) / 4);
+                                                height: max(28px, ceil(root.running-msg-apps.length / 4.0) * 30px);
+                                                background: transparent;
+                                                for app[idx] in root.running-msg-apps : Rectangle {
+                                                    x: mod(idx, 4) * (parent.chip-w + 8px);
+                                                    y: floor(idx / 4.0) * 30px;
+                                                    width: parent.chip-w;
+                                                    height: 24px;
+                                                    border-radius: 6px;
+                                                    border-width: 1px;
+                                                    border-color: run-ta.has-hover ? Theme.border : Theme.line;
+                                                    background: run-ta.has-hover ? Theme.hover : Theme.sub;
+                                                    run-ta := TouchArea {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.add-custom-msg-source(app); }
+                                                    }
+                                                    Text {
+                                                        x: 8px;
+                                                        width: parent.width - 16px;
+                                                        text: "+ " + app;
+                                                        color: run-ta.has-hover ? Theme.text : Theme.muted;
+                                                        font-size: 11px;
+                                                        overflow: elide;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "防窥暗号模式"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                            Text { text: "投屏或有人在旁时自动替换趣味暗号，悬停 0.3s 偷看正文"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            MiniToggle {
+                                                on: root.m-privacy;
+                                                clicked => { root.toggle-msg-setting("privacy"); }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: "打字心流护盾"; color: Theme.text; font-size: 12.5px; font-weight: 500; }
+                                            Text { text: "高速连击 ≥15x 时暂存普通消息，停手后再送达；VIP 立即惊跳提醒且冻结连击衰减"; color: Theme.dim; font-size: 11px; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            MiniToggle {
+                                                on: root.m-flow-shield;
+                                                clicked => { root.toggle-msg-setting("flowShield"); }
+                                            }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Text { text: "VIP 紧急词"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+                                        LineEdit {
+                                            horizontal-stretch: 1;
+                                            height: 30px;
+                                            text <=> root.m-vip-keywords;
+                                            placeholder-text: "逗号分隔，如 @你, 紧急, 线上, 告警, 老板";
+                                            edited(v) => { root.set-msg-vip-keywords(v); }
+                                        }
+                                    }
+
+                                    MatteDivider {}
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text { text: "动效演练"; color: Theme.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            SoftPill {
+                                                label: "模拟飞书";
+                                                show-icon: true;
+                                                icon-img: root.icon-feishu;
+                                                clicked => { root.simulate-msg("feishu"); }
+                                            }
+                                            SoftPill {
+                                                label: "模拟微信";
+                                                show-icon: true;
+                                                icon-img: root.icon-wechat;
+                                                clicked => { root.simulate-msg("wechat"); }
+                                            }
+                                            SoftPill {
+                                                label: "模拟 VIP";
+                                                show-icon: true;
+                                                icon-img: root.icon-feishu;
+                                                show-dot: true;
+                                                dot-color: #f43f5e;
+                                                clicked => { root.simulate-msg("vip"); }
+                                            }
+                                            SoftPill {
+                                                label: "模拟刷屏";
+                                                show-icon: true;
+                                                icon-img: root.icon-feishu;
+                                                show-dot: true;
+                                                dot-color: Theme.amber;
+                                                clicked => { root.simulate-msg("spam"); }
+                                            }
+                                        }
+                                    }
+
+                                    if root.m-live-status != "" : Text {
+                                        text: root.m-live-status;
+                                        color: Theme.muted;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    Text {
+                                        text: "提示：已自动融合系统通知 + 任务栏闪灯 + 高分屏弹窗 + 微信 4.0 只读会话感知；飞书开启「使用系统通知」可更稳定显示完整正文。";
+                                        color: Theme.dim;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                border-radius: 12px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.panel-solid;
+                                VerticalLayout {
+                                    padding: 18px;
+                                    spacing: 12px;
                                     HorizontalLayout {
                                         alignment: space-between;
                                         Text { text: "提醒通知"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
@@ -1450,7 +1834,7 @@ export component SettingsWindow inherits Window {
 
                                     for nf in [
                                         { id: "json", lbl: "HTTP 接口 JSON 捕获提醒", on: root.n-json-capture },
-                                        { id: "clip", lbl: "剪贴板收入轻提醒", on: root.n-clip-capture },
+                                        { id: "clip", lbl: "粘贴板收入轻提醒", on: root.n-clip-capture },
                                         { id: "stash", lbl: "文件拖入暂存提醒", on: root.n-stash-drop },
                                     ] : VerticalLayout {
                                         spacing: 10px;
@@ -1863,11 +2247,11 @@ export component SettingsWindow inherits Window {
                                     }
 
                                     for sf in [
-                                        { id: "singleClickPaste", lbl: "剪贴板单击直接粘贴", on: root.single-click-paste },
+                                        { id: "singleClickPaste", lbl: "粘贴板单击直接粘贴", on: root.single-click-paste },
                                         { id: "startup", lbl: "开机自启动", on: root.launch-at-startup },
                                         { id: "fullscreen", lbl: "全屏游戏 / 视频自动隐身", on: root.hide-on-fullscreen },
                                         { id: "cpuSpeed", lbl: "CPU 负载联动加速", on: root.cpu-reactive-speed },
-                                        { id: "pauseClip", lbl: "剪贴板自动监听", on: !root.capture-paused },
+                                        { id: "pauseClip", lbl: "粘贴板自动监听", on: !root.capture-paused },
                                     ] : VerticalLayout {
                                         spacing: 10px;
                                         MatteDivider {}
@@ -1886,7 +2270,7 @@ export component SettingsWindow inherits Window {
                                             VerticalLayout {
                                                 spacing: 2px;
                                                 Text {
-                                                    text: "剪贴板历史上限 · " + root.max-history + " 条";
+                                                    text: "粘贴板历史上限 · " + root.max-history + " 条";
                                                     color: Theme.text;
                                                     font-size: 12.5px;
                                                     font-weight: 500;

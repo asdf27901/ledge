@@ -1,5 +1,5 @@
 import { LineEdit, ListView, ScrollView, TextEdit } from "std-widgets.slint";
-import { Theme, ClipRow, StashRow, CaptureRow, CaptureHostFilter, JsonTreeRow, JsonSearchRow, QuickCmdRow } from "theme.slint";
+import { Theme, ClipRow, StashRow, CaptureRow, CaptureHostFilter, JsonTreeRow, JsonSearchRow, QuickCmdRow, MessageRow, UnreadAppBadge } from "theme.slint";
 import { ActionBtn, GhostBtn, SoftPill, IconActionBtn, TabBtn, MatteDivider, ChevronDownIcon, ChevronRightIcon, BracesIcon, ClockIcon, TerminalIcon, HostBadge, PillBadge } from "widgets.slint";
 
 export component IslandWindow inherits Window {
@@ -53,8 +53,13 @@ export component IslandWindow inherits Window {
     in property <string> cpu-text: "";
     in property <string> ram-text: "";
     in property <string> net-text: "";
+    in property <string> side-net-up-text: "";
+    in property <string> side-net-down-text: "";
     in property <int> captures-badge-count: 0;
     in property <int> files-badge-count: 0;
+    in property <[UnreadAppBadge]> msg-unread-badges;
+    in property <[UnreadAppBadge]> msg-filter-apps;
+    in property <int> messages-badge-count: 0;
     in property <string> latest-clip-badge: "";
     in property <string> note-banner-text: "";
     in property <string> clock-text: "";
@@ -76,6 +81,9 @@ export component IslandWindow inherits Window {
     in property <string> drawer-detail-text: "";
     in property <float> drawer-progress: 1.0;
     in property <bool> drawer-has-timer: true;
+    in-out property <bool> msg-inbox-open: false;
+    in-out property <string> msg-filter: "all"; // "all" | "feishu" | "wechat"
+    in property <[MessageRow]> recent-messages;
 
     // File drop hover hint, chibi reaction speech bubble & frameless Combo Style 2 HUD
     in property <string> drop-hover-hint: "";
@@ -84,6 +92,12 @@ export component IslandWindow inherits Window {
     in property <string> side-bubble-icon: "";
     in property <string> side-bubble-title: "";
     in property <string> side-bubble-sub: "";
+    in property <image> icon-feishu;
+    in property <image> icon-wechat;
+    in property <string> drawer-msg-app: "";
+    in property <image> drawer-msg-icon;
+    in property <bool> drawer-msg-has-icon: false;
+    in property <color> drawer-msg-accent: #0ea5e9;
     in property <int> combo-count: 0;
     in property <int> combo-tier: 0; // 0=hidden, 1=emerald, 2=orange, 3=cyan
     in property <float> combo-decay: 0.0;
@@ -206,8 +220,14 @@ export component IslandWindow inherits Window {
     callback drawer-dismiss();
     callback pill-open-latest-capture();
     callback pill-open-stash();
+    callback pill-open-messages(string);
+    callback pill-clear-app-messages(string);
     callback pill-recopy-latest-clip();
     callback pill-open-pomo();
+    callback msg-focus(string);
+    callback msg-start-drag-pin(string);
+    callback msg-delete(string);
+    callback msg-clear();
 
     // FIFO Paste Queue callbacks
     callback queue-enqueue-clip(string);
@@ -238,10 +258,12 @@ export component IslandWindow inherits Window {
     // Stash callbacks
     callback stash-pick-files();
     callback stash-copy-file(string);
+    callback stash-start-drag-file(string, string, string);
     callback stash-copy-all();
     callback stash-remove-file(string);
     callback stash-clear-all();
     callback note-edited(string);
+    callback note-start-drag-pin(string);
     callback copy-plain(string);
 
     // JSON callbacks
@@ -292,11 +314,11 @@ export component IslandWindow inherits Window {
                 return accept;
             }
             if (ev.modifiers.control) {
-                if (ev.text == "1") { root.active-tab = 0; return accept; }
-                if (ev.text == "2") { root.active-tab = 1; return accept; }
-                if (ev.text == "3") { root.active-tab = 2; return accept; }
+                if (ev.text == "1") { root.msg-inbox-open = false; root.active-tab = 0; return accept; }
+                if (ev.text == "2") { root.msg-inbox-open = false; root.active-tab = 1; return accept; }
+                if (ev.text == "3") { root.msg-inbox-open = false; root.active-tab = 2; return accept; }
             }
-            if (root.active-tab == 0) {
+            if (!root.msg-inbox-open && root.active-tab == 0) {
                 if (ev.text == Key.UpArrow) {
                     root.clip-move-selection(-1);
                     return accept;
@@ -495,22 +517,25 @@ export component IslandWindow inherits Window {
 
                             if root.cpu-text != "" : Text {
                                 text: root.cpu-text;
-                                color: Theme.muted;
-                                font-size: 11.5px;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 500;
                                 vertical-alignment: center;
                             }
 
                             if root.ram-text != "" : Text {
                                 text: root.ram-text;
-                                color: Theme.muted;
-                                font-size: 11.5px;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 500;
                                 vertical-alignment: center;
                             }
 
                             if root.net-text != "" : Text {
                                 text: root.net-text;
-                                color: Theme.muted;
-                                font-size: 11.5px;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 500;
                                 vertical-alignment: center;
                             }
 
@@ -545,6 +570,51 @@ export component IslandWindow inherits Window {
                                 clicked => { root.pill-open-stash(); }
                             }
 
+                            for b in root.msg-unread-badges : Rectangle {
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                background: badge-ta.has-hover ? Theme.hover : transparent;
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 4px;
+                                    spacing: 4px;
+                                    alignment: center;
+                                    if b.has-icon : Image {
+                                        width: 14px;
+                                        height: 14px;
+                                        y: (parent.height - self.height) / 2;
+                                        source: b.icon;
+                                        image-fit: contain;
+                                    }
+                                    if !b.has-icon : Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: b.accent-color;
+                                    }
+                                    Text {
+                                        text: b.has-icon ? ("" + b.count) : (b.app-name + " " + b.count);
+                                        color: Theme.text;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                badge-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                            root.pill-clear-app-messages(b.app-id);
+                                        }
+                                    }
+                                    clicked => { root.pill-open-messages(b.app-id); }
+                                }
+                            }
+
                             if root.latest-clip-badge != "" : PillBadge {
                                 label: root.latest-clip-badge;
                                 show-dot: false;
@@ -555,8 +625,9 @@ export component IslandWindow inherits Window {
 
                             if root.note-banner-text != "" : Text {
                                 text: root.note-banner-text;
-                                color: Theme.muted;
-                                font-size: 11.5px;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 500;
                                 max-width: 140px;
                                 overflow: elide;
                                 vertical-alignment: center;
@@ -566,7 +637,7 @@ export component IslandWindow inherits Window {
                                 text: root.clock-text;
                                 color: Theme.text;
                                 font-size: 12px;
-                                font-weight: 600;
+                                font-weight: 500;
                                 vertical-alignment: center;
                             }
 
@@ -624,35 +695,45 @@ export component IslandWindow inherits Window {
                         }
                     }
 
-                    // Brief Chibi Reaction Speech Bubble Strip (for non-combo messages like head-pat & queue cleared)
-                    if root.chibi-bubble != "" && !root.drawer-visible && root.drop-hover-hint == "" : Rectangle {
-                        height: 26px;
-                        background: Theme.sub;
-                        MatteDivider { y: 0px; width: 100%; }
-                        HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            alignment: center;
-                            Text {
-                                text: root.chibi-bubble;
-                                color: Theme.muted;
-                                font-size: 11.5px;
-                                max-width: 320px;
-                                overflow: elide;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-
                     // Seamless Bottom Drop-Down Notification Drawer
-                    if root.drawer-visible : Rectangle {
+                    if root.drawer-visible : drawer-box := Rectangle {
+                        property <bool> is-msg-drawer: root.drawer-kind == "msg-feishu"
+                            || root.drawer-kind == "msg-wechat"
+                            || root.drawer-kind == "msg-vip"
+                            || root.drawer-kind == "msg-spam";
+                        property <color> msg-accent: root.drawer-kind == "msg-vip" ? Theme.rose
+                            : root.drawer-kind == "msg-spam" ? Theme.amber
+                            : is-msg-drawer ? root.drawer-msg-accent
+                            : (root.drawer-kind == "http-json"
+                                || root.drawer-kind == "clip-json"
+                                || root.drawer-kind == "smart-escaped-json"
+                                || root.drawer-kind == "smart-ts"
+                                || root.drawer-kind == "pomo")
+                                ? Theme.emerald
+                                : Theme.sky;
                         background: Theme.sub;
 
                         drawer-hover := TouchArea {
+                            property <bool> dragged: false;
                             width: 100%;
                             height: 100%;
+                            mouse-cursor: drawer-box.is-msg-drawer ? grab : default;
                             changed has-hover => {
                                 root.drawer-hover-changed(self.has-hover);
+                            }
+                            pointer-event(ev) => {
+                                if (drawer-box.is-msg-drawer) {
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        self.dragged = false;
+                                    } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                        if (abs((self.mouse-x - self.pressed-x) / 1px) > 5 || abs((self.mouse-y - self.pressed-y) / 1px) > 5) {
+                                            self.dragged = true;
+                                            root.msg-start-drag-pin("");
+                                        }
+                                    } else if (ev.kind == PointerEventKind.up) {
+                                        self.dragged = false;
+                                    }
+                                }
                             }
                         }
 
@@ -665,21 +746,43 @@ export component IslandWindow inherits Window {
                             padding: 0px;
                             spacing: 0px;
 
+                            // Clean single-row notification strip
                             Rectangle {
                                 height: 34px;
                                 background: transparent;
                                 HorizontalLayout {
                                     padding-left: 14px;
-                                    padding-right: 12px;
+                                    padding-right: 10px;
                                     spacing: 8px;
 
-                                    Rectangle {
+                                    if drawer-box.is-msg-drawer && root.drawer-msg-has-icon : Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: transparent;
+                                        Image {
+                                            width: 18px;
+                                            height: 18px;
+                                            source: root.drawer-msg-icon;
+                                            image-fit: contain;
+                                        }
+                                        if root.drawer-kind == "msg-vip" || root.drawer-kind == "msg-spam" : Rectangle {
+                                            x: parent.width - 5px;
+                                            y: -1px;
+                                            width: 6px;
+                                            height: 6px;
+                                            border-radius: 3px;
+                                            border-width: 1px;
+                                            border-color: Theme.sub;
+                                            background: root.drawer-kind == "msg-vip" ? Theme.rose : Theme.amber;
+                                        }
+                                    }
+                                    if !(drawer-box.is-msg-drawer && root.drawer-msg-has-icon) : Rectangle {
                                         width: 7px;
                                         height: 7px;
                                         border-radius: 4px;
                                         y: (parent.height - self.height) / 2;
-                                        background: (root.drawer-kind == "http-json" || root.drawer-kind == "clip-json" || root.drawer-kind == "smart-escaped-json" || root.drawer-kind == "smart-ts" || root.drawer-kind == "pomo")
-                                            ? Theme.emerald : Theme.sky;
+                                        background: drawer-box.msg-accent;
                                     }
                                     Text {
                                         text: root.drawer-label;
@@ -687,14 +790,14 @@ export component IslandWindow inherits Window {
                                         font-size: 12px;
                                         font-weight: 500;
                                         min-width: 0px;
-                                        max-width: 320px;
+                                        max-width: drawer-box.is-msg-drawer ? 345px : 310px;
                                         horizontal-stretch: 1;
                                         overflow: elide;
                                         vertical-alignment: center;
                                     }
 
                                     HorizontalLayout {
-                                        spacing: 6px;
+                                        spacing: 4px;
                                         alignment: end;
                                         if root.drawer-action-label != "" : ActionBtn {
                                             compact: true;
@@ -703,13 +806,13 @@ export component IslandWindow inherits Window {
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.drawer-action(); }
                                         }
-                                        if root.drawer-secondary-label != "" : ActionBtn {
+                                        if root.drawer-secondary-label != "" : GhostBtn {
                                             compact: true;
                                             label: root.drawer-secondary-label;
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.drawer-secondary-action(); }
                                         }
-                                        ActionBtn {
+                                        GhostBtn {
                                             compact: true;
                                             label: "×";
                                             y: (parent.height - self.height) / 2;
@@ -741,7 +844,11 @@ export component IslandWindow inherits Window {
                             y: parent.height - 2px;
                             height: 2px;
                             width: parent.width * max(0.0, min(1.0, root.drawer-progress));
-                            background: @linear-gradient(90deg, Theme.emerald 0%, Theme.sky 100%);
+                            background: root.drawer-kind == "msg-vip"
+                                ? @linear-gradient(90deg, Theme.rose 0%, Theme.amber 100%)
+                                : root.drawer-kind == "msg-spam"
+                                ? @linear-gradient(90deg, Theme.amber 0%, Theme.rose 100%)
+                                : @linear-gradient(90deg, Theme.emerald 0%, Theme.sky 100%);
                         }
                     }
                 }
@@ -887,46 +994,56 @@ export component IslandWindow inherits Window {
                                 if root.side-clock-text != "" : Text {
                                     text: root.side-clock-text;
                                     color: Theme.text;
-                                    font-family: "Consolas";
                                     font-size: root.side-clock-has-secs ? 10px : 11px;
-                                    font-weight: 700;
+                                    font-weight: 600;
                                     horizontal-alignment: center;
                                 }
 
                                 if root.side-date-text != "" : Text {
                                     text: root.side-date-text;
-                                    color: Theme.muted;
-                                    font-family: "Consolas";
-                                    font-size: 9.5px;
+                                    color: Theme.text;
+                                    font-size: 10px;
+                                    font-weight: 500;
                                     horizontal-alignment: center;
                                     overflow: elide;
                                 }
 
                                 if root.cpu-text != "" : Text {
                                     text: root.cpu-text;
-                                    color: Theme.muted;
-                                    font-family: "Consolas";
-                                    font-size: 9.5px;
+                                    color: Theme.text;
+                                    font-size: 10px;
+                                    font-weight: 500;
                                     horizontal-alignment: center;
                                     overflow: elide;
                                 }
 
                                 if root.ram-text != "" : Text {
                                     text: root.ram-text;
-                                    color: Theme.muted;
-                                    font-family: "Consolas";
-                                    font-size: 9.5px;
+                                    color: Theme.text;
+                                    font-size: 10px;
+                                    font-weight: 500;
                                     horizontal-alignment: center;
                                     overflow: elide;
                                 }
 
-                                if root.net-text != "" : Text {
-                                    text: root.net-text;
-                                    color: Theme.muted;
-                                    font-family: "Consolas";
-                                    font-size: 9.5px;
-                                    horizontal-alignment: center;
-                                    overflow: elide;
+                                if root.side-net-up-text != "" : VerticalLayout {
+                                    spacing: 1px;
+                                    Text {
+                                        text: root.side-net-up-text;
+                                        color: Theme.text;
+                                        font-size: 10px;
+                                        font-weight: 500;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.side-net-down-text;
+                                        color: Theme.text;
+                                        font-size: 10px;
+                                        font-weight: 500;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                    }
                                 }
 
                                 // Interactive status micro-badges (Queue, Pomodoro, JSON Captures, Stash Files — all independent!)
@@ -989,9 +1106,8 @@ export component IslandWindow inherits Window {
                                         Text {
                                             text: root.pomo-time-text;
                                             color: Theme.text;
-                                            font-family: "Consolas";
                                             font-size: 10px;
-                                            font-weight: 600;
+                                            font-weight: 500;
                                             vertical-alignment: center;
                                         }
                                     }
@@ -1019,10 +1135,9 @@ export component IslandWindow inherits Window {
                                         }
                                         Text {
                                             text: "JSON " + root.captures-badge-count;
-                                            color: Theme.muted;
-                                            font-family: "Consolas";
+                                            color: Theme.text;
                                             font-size: 10px;
-                                            font-weight: 600;
+                                            font-weight: 500;
                                             vertical-alignment: center;
                                         }
                                     }
@@ -1050,9 +1165,51 @@ export component IslandWindow inherits Window {
                                         }
                                         Text {
                                             text: "文件 " + root.files-badge-count;
-                                            color: Theme.muted;
+                                            color: Theme.text;
                                             font-size: 10px;
-                                            font-weight: 600;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                for b in root.msg-unread-badges : Rectangle {
+                                    height: 19px;
+                                    border-radius: 5px;
+                                    background: side-badge-ta.has-hover ? Theme.hover : transparent;
+                                    side-badge-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
+                                                root.pill-clear-app-messages(b.app-id);
+                                            }
+                                        }
+                                        clicked => { root.pill-open-messages(b.app-id); }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 4px;
+                                        if b.has-icon : Image {
+                                            width: 12px;
+                                            height: 12px;
+                                            y: (parent.height - self.height) / 2;
+                                            source: b.icon;
+                                            image-fit: contain;
+                                        }
+                                        if !b.has-icon : Rectangle {
+                                            width: 5px;
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            y: (parent.height - self.height) / 2;
+                                            background: b.accent-color;
+                                        }
+                                        Text {
+                                            text: b.has-icon ? ("" + b.count) : (b.app-name + " " + b.count);
+                                            color: Theme.text;
+                                            font-size: 10px;
+                                            font-weight: 500;
                                             vertical-alignment: center;
                                         }
                                     }
@@ -1096,21 +1253,44 @@ export component IslandWindow inherits Window {
                                 spacing: 0px;
 
                                 b1-tank := Rectangle {
-                                    property <bool> is-emerald: root.drawer-kind == "http-json"
+                                    property <bool> is-msg: root.drawer-kind == "msg-feishu"
+                                        || root.drawer-kind == "msg-wechat"
+                                        || root.drawer-kind == "msg-vip"
+                                        || root.drawer-kind == "msg-spam";
+                                    property <bool> is-vip: root.drawer-kind == "msg-vip";
+                                    property <bool> is-spam: root.drawer-kind == "msg-spam";
+                                    property <bool> is-emerald: root.drawer-kind == "msg-wechat"
+                                        || root.drawer-kind == "http-json"
                                         || root.drawer-kind == "clip-json"
                                         || root.drawer-kind == "smart-escaped-json"
                                         || root.drawer-kind == "smart-ts"
                                         || root.drawer-kind == "pomo";
-                                    property <color> liq-top: is-emerald
+                                    property <color> liq-top: is-vip
+                                        ? (Theme.is-dark ? #f43f5e52 : #e11d4834)
+                                        : is-spam
+                                        ? (Theme.is-dark ? #f59e0b4e : #d9770632)
+                                        : is-emerald
                                         ? (Theme.is-dark ? #10b98146 : #10b98132)
                                         : (Theme.is-dark ? #38bdf846 : #0284c72e);
-                                    property <color> liq-bot: is-emerald
+                                    property <color> liq-bot: is-vip
+                                        ? (Theme.is-dark ? #f43f5e16 : #e11d480c)
+                                        : is-spam
+                                        ? (Theme.is-dark ? #f59e0b16 : #d977060c)
+                                        : is-emerald
                                         ? (Theme.is-dark ? #10b98114 : #10b9810c)
                                         : (Theme.is-dark ? #38bdf814 : #0284c70a);
-                                    property <color> liq-line: is-emerald
+                                    property <color> liq-line: is-vip
+                                        ? (Theme.is-dark ? #fb7185aa : #e11d4888)
+                                        : is-spam
+                                        ? (Theme.is-dark ? #fbbf24aa : #d9770688)
+                                        : is-emerald
                                         ? (Theme.is-dark ? #34d39999 : #05966988)
                                         : (Theme.is-dark ? #38bdf899 : #0284c780);
-                                    property <color> liq-fg: is-emerald
+                                    property <color> liq-fg: is-vip
+                                        ? (Theme.is-dark ? #fb7185 : #e11d48)
+                                        : is-spam
+                                        ? (Theme.is-dark ? #fbbf24 : #d97706)
+                                        : is-emerald
                                         ? (Theme.is-dark ? #34d399 : #059669)
                                         : (Theme.is-dark ? #38bdf8 : #0284c7);
                                     property <float> liq-level: (root.drawer-has-timer ? max(0.0, min(1.0, root.drawer-progress)) : 1.0)
@@ -1166,7 +1346,29 @@ export component IslandWindow inherits Window {
                                         spacing: 3px;
                                         alignment: center;
 
-                                        Text {
+                                        if b1-tank.is-msg && root.drawer-msg-has-icon : HorizontalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 18px;
+                                                height: 18px;
+                                                background: transparent;
+                                                Image {
+                                                    width: 18px;
+                                                    height: 18px;
+                                                    source: root.drawer-msg-icon;
+                                                    image-fit: contain;
+                                                }
+                                                if b1-tank.is-vip || b1-tank.is-spam : Rectangle {
+                                                    x: parent.width - 5px;
+                                                    y: -1px;
+                                                    width: 6px;
+                                                    height: 6px;
+                                                    border-radius: 3px;
+                                                    background: b1-tank.is-vip ? Theme.rose : Theme.amber;
+                                                }
+                                            }
+                                        }
+                                        if !(b1-tank.is-msg && root.drawer-msg-has-icon) : Text {
                                             text: root.side-drawer-icon != "" ? root.side-drawer-icon : "●";
                                             color: b1-tank.liq-fg;
                                             font-family: "Consolas";
@@ -1423,22 +1625,29 @@ export component IslandWindow inherits Window {
                                 }
 
                                 TabBtn {
-                                    label: "剪贴板";
-                                    active: root.active-tab == 0;
+                                    label: "粘贴板";
+                                    active: !root.msg-inbox-open && root.active-tab == 0;
                                     y: (parent.height - self.height) / 2;
-                                    clicked => { root.active-tab = 0; }
+                                    clicked => {
+                                        root.msg-inbox-open = false;
+                                        root.active-tab = 0;
+                                    }
                                 }
                                 TabBtn {
                                     label: "暂存台";
-                                    active: root.active-tab == 1;
+                                    active: !root.msg-inbox-open && root.active-tab == 1;
                                     y: (parent.height - self.height) / 2;
-                                    clicked => { root.active-tab = 1; }
+                                    clicked => {
+                                        root.msg-inbox-open = false;
+                                        root.active-tab = 1;
+                                    }
                                 }
                                 TabBtn {
                                     label: "工具箱";
-                                    active: root.active-tab == 2;
+                                    active: !root.msg-inbox-open && root.active-tab == 2;
                                     y: (parent.height - self.height) / 2;
                                     clicked => {
+                                        root.msg-inbox-open = false;
                                         if (root.active-tab == 2) {
                                             root.active-tool = -1;
                                         }
@@ -1495,6 +1704,32 @@ export component IslandWindow inherits Window {
                                     }
                                 }
 
+                                if root.messages-badge-count > 0 : SoftPill {
+                                    compact: true;
+                                    accent: true;
+                                    show-dot: true;
+                                    dot-color: Theme.sky;
+                                    active: root.msg-inbox-open;
+                                    label: "消息 " + root.messages-badge-count;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => {
+                                        root.msg-filter = "all";
+                                        root.msg-inbox-open = !root.msg-inbox-open;
+                                        if (root.msg-inbox-open) {
+                                            root.pill-clear-app-messages("all");
+                                        }
+                                    }
+                                }
+                                if root.messages-badge-count == 0 && (root.recent-messages.length > 0 || root.msg-inbox-open) : GhostBtn {
+                                    active: root.msg-inbox-open;
+                                    label: "消息";
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => {
+                                        root.msg-filter = "all";
+                                        root.msg-inbox-open = !root.msg-inbox-open;
+                                    }
+                                }
+
                                 GhostBtn {
                                     active: root.panel-pinned;
                                     label: root.panel-pinned ? "已固定" : "固定";
@@ -1524,15 +1759,258 @@ export component IslandWindow inherits Window {
                         }
                     }
 
+                    // ==================== FULL-HEIGHT MESSAGE CENTER VIEW (Replaces body cleanly without squishing Clipboard!) ====================
+                    if root.msg-inbox-open : VerticalLayout {
+                        vertical-stretch: 1;
+                        spacing: 0px;
+
+                        Rectangle {
+                            height: 44px;
+                            background: Theme.sub;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: "消息中心";
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { width: 4px; }
+                                    SoftPill {
+                                        compact: true;
+                                        label: "全部";
+                                        active: root.msg-filter == "all";
+                                        accent: root.msg-filter == "all";
+                                        y: (parent.height - self.height) / 2;
+                                        clicked => { root.msg-filter = "all"; }
+                                    }
+                                    for fa in root.msg-filter-apps : SoftPill {
+                                        compact: true;
+                                        show-icon: fa.has-icon;
+                                        icon-img: fa.icon;
+                                        show-dot: !fa.has-icon;
+                                        dot-color: fa.accent-color;
+                                        label: fa.app-name;
+                                        active: root.msg-filter == fa.app-id;
+                                        accent: root.msg-filter == fa.app-id;
+                                        y: (parent.height - self.height) / 2;
+                                        clicked => { root.msg-filter = fa.app-id; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    if root.recent-messages.length > 0 : Text {
+                                        text: "按住消息拖出可贴桌面";
+                                        color: Theme.dim;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                    if root.recent-messages.length > 0 : GhostBtn {
+                                        compact: true;
+                                        danger: true;
+                                        label: "清空全部";
+                                        y: (parent.height - self.height) / 2;
+                                        clicked => { root.msg-clear(); }
+                                    }
+                                    GhostBtn {
+                                        compact: true;
+                                        label: "返回";
+                                        y: (parent.height - self.height) / 2;
+                                        clicked => { root.msg-inbox-open = false; }
+                                    }
+                                }
+                            }
+                            MatteDivider { y: parent.height - 1px; width: 100%; }
+                        }
+
+                        if root.recent-messages.length == 0 : Rectangle {
+                            vertical-stretch: 1;
+                            background: transparent;
+                            Text {
+                                text: "暂无待处理消息 · 切入对应应用查看后会自动清空";
+                                color: Theme.dim;
+                                font-size: 12.5px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.recent-messages.length > 0 : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 0px;
+                                alignment: start;
+
+                                for m in root.recent-messages : Rectangle {
+                                    property <bool> shown: root.msg-filter == "all" || m.app-id == root.msg-filter;
+                                    visible: shown;
+                                    height: shown ? 54px : 0px;
+                                    clip: true;
+                                    background: transparent;
+
+                                    Rectangle {
+                                        y: 1px;
+                                        width: parent.width;
+                                        height: 52px;
+                                        border-radius: 8px;
+                                        background: mi-ta.has-hover ? Theme.hover : transparent;
+
+                                        mi-ta := TouchArea {
+                                            property <bool> dragged: false;
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            pointer-event(ev) => {
+                                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                                    self.dragged = false;
+                                                } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                                    if (abs((self.mouse-x - self.pressed-x) / 1px) > 5 || abs((self.mouse-y - self.pressed-y) / 1px) > 5) {
+                                                        self.dragged = true;
+                                                        root.msg-start-drag-pin(m.id);
+                                                    }
+                                                }
+                                            }
+                                            clicked => {
+                                                if (!self.dragged) {
+                                                    root.msg-focus(m.id);
+                                                }
+                                                self.dragged = false;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 10px;
+                                            spacing: 12px;
+
+                                            // Left dynamic real app icon (22x22)
+                                            if m.has-icon : Rectangle {
+                                                width: 22px;
+                                                height: 22px;
+                                                y: (parent.height - self.height) / 2;
+                                                background: transparent;
+                                                Image {
+                                                    width: 22px;
+                                                    height: 22px;
+                                                    source: m.app-icon;
+                                                    image-fit: contain;
+                                                }
+                                                if m.is-vip : Rectangle {
+                                                    x: parent.width - 5px;
+                                                    y: -1px;
+                                                    width: 6px;
+                                                    height: 6px;
+                                                    border-radius: 3px;
+                                                    background: Theme.rose;
+                                                }
+                                            }
+                                            if !m.has-icon : Rectangle {
+                                                width: 8px;
+                                                height: 8px;
+                                                border-radius: 4px;
+                                                y: (parent.height - self.height) / 2;
+                                                background: m.is-vip ? Theme.rose : m.accent-color;
+                                            }
+
+                                            // Left-aligned sender + timestamp + body right next to the app icon!
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                alignment: center;
+                                                spacing: 3px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    alignment: start;
+                                                    Text {
+                                                        text: m.sender + (m.merged-count > 1 ? (" (+" + m.merged-count + ")") : "");
+                                                        color: Theme.text;
+                                                        font-size: 12.5px;
+                                                        font-weight: 600;
+                                                        overflow: elide;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Text {
+                                                        text: m.has-icon ? m.time-label : (m.app-name + " · " + m.time-label);
+                                                        color: Theme.dim;
+                                                        font-size: 11px;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                Text {
+                                                    text: m.body;
+                                                    color: Theme.muted;
+                                                    font-size: 11.5px;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            // Right action group (drag row out directly to pin to desktop!)
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                alignment: end;
+                                                ActionBtn {
+                                                    compact: true;
+                                                    active: true;
+                                                    label: "打开";
+                                                    y: (parent.height - self.height) / 2;
+                                                    clicked => { root.msg-focus(m.id); }
+                                                }
+                                                GhostBtn {
+                                                    compact: true;
+                                                    label: "×";
+                                                    y: (parent.height - self.height) / 2;
+                                                    clicked => { root.msg-delete(m.id); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Seamless Expanded Top Notification Banner (only for actionable/non-clip notices so Clipboard stays clean!)
-                    if root.drawer-visible && (root.drawer-kind != "clip" || root.drawer-action-label != "") : Rectangle {
+                    if root.drawer-visible && (root.drawer-kind != "clip" || root.drawer-action-label != "") : exp-drawer-box := Rectangle {
+                        property <bool> is-msg-drawer: root.drawer-kind == "msg-feishu"
+                            || root.drawer-kind == "msg-wechat"
+                            || root.drawer-kind == "msg-vip"
+                            || root.drawer-kind == "msg-spam";
                         background: Theme.sub;
 
                         expanded-drawer-hover := TouchArea {
+                            property <bool> dragged: false;
                             width: 100%;
                             height: 100%;
+                            mouse-cursor: exp-drawer-box.is-msg-drawer ? grab : default;
                             changed has-hover => {
                                 root.drawer-hover-changed(self.has-hover);
+                            }
+                            pointer-event(ev) => {
+                                if (exp-drawer-box.is-msg-drawer) {
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        self.dragged = false;
+                                    } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                        if (abs((self.mouse-x - self.pressed-x) / 1px) > 5 || abs((self.mouse-y - self.pressed-y) / 1px) > 5) {
+                                            self.dragged = true;
+                                            root.msg-start-drag-pin("");
+                                        }
+                                    } else if (ev.kind == PointerEventKind.up) {
+                                        self.dragged = false;
+                                    }
+                                }
                             }
                         }
 
@@ -1548,12 +2026,21 @@ export component IslandWindow inherits Window {
                                     padding-right: 16px;
                                     spacing: 10px;
 
-                                    Rectangle {
+                                    if exp-drawer-box.is-msg-drawer && root.drawer-msg-has-icon : Image {
+                                        width: 18px;
+                                        height: 18px;
+                                        y: (parent.height - self.height) / 2;
+                                        source: root.drawer-msg-icon;
+                                        image-fit: contain;
+                                    }
+                                    if !(exp-drawer-box.is-msg-drawer && root.drawer-msg-has-icon) : Rectangle {
                                         width: 7px;
                                         height: 7px;
                                         border-radius: 4px;
                                         y: (parent.height - self.height) / 2;
-                                        background: (root.drawer-kind == "http-json" || root.drawer-kind == "clip-json" || root.drawer-kind == "smart-escaped-json" || root.drawer-kind == "smart-ts" || root.drawer-kind == "pomo")
+                                        background: exp-drawer-box.is-msg-drawer
+                                            ? root.drawer-msg-accent
+                                            : (root.drawer-kind == "http-json" || root.drawer-kind == "clip-json" || root.drawer-kind == "smart-escaped-json" || root.drawer-kind == "smart-ts" || root.drawer-kind == "pomo")
                                             ? Theme.emerald : Theme.sky;
                                     }
                                     Text {
@@ -1623,8 +2110,8 @@ export component IslandWindow inherits Window {
                         }
                     }
 
-                    // ==================== TAB 0: 剪贴板 ====================
-                    if root.active-tab == 0 : VerticalLayout {
+                    // ==================== TAB 0: 粘贴板 ====================
+                    if !root.msg-inbox-open && root.active-tab == 0 : VerticalLayout {
                         vertical-stretch: 1;
                         spacing: 0px;
 
@@ -1641,7 +2128,7 @@ export component IslandWindow inherits Window {
                                     height: 30px;
                                     y: (parent.height - self.height) / 2;
                                     text <=> root.clip-query;
-                                    placeholder-text: "搜索剪贴板或拼音…";
+                                    placeholder-text: "搜索粘贴板或拼音…";
                                     edited(val) => {
                                         root.user-input-activity();
                                         root.clip-search-changed(val);
@@ -2022,10 +2509,6 @@ export component IslandWindow inherits Window {
                                                     label: root.selected-clip-pinned ? "取消置顶" : "置顶";
                                                     clicked => { root.clip-toggle-pin(root.selected-clip-id); }
                                                 }
-                                                GhostBtn {
-                                                    label: "+ 入队";
-                                                    clicked => { root.queue-enqueue-clip(root.selected-clip-id); }
-                                                }
                                                 if root.selected-clip-is-json : SoftPill {
                                                     compact: false;
                                                     accent: true;
@@ -2047,7 +2530,7 @@ export component IslandWindow inherits Window {
                     }
 
                     // ==================== TAB 1: 暂存台 ====================
-                    if root.active-tab == 1 : HorizontalLayout {
+                    if !root.msg-inbox-open && root.active-tab == 1 : HorizontalLayout {
                         vertical-stretch: 1;
                         spacing: 0px;
 
@@ -2108,8 +2591,30 @@ export component IslandWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 border-radius: 9px;
                                                 border-width: 1px;
-                                                border-color: Theme.line;
-                                                background: Theme.panel;
+                                                border-color: stash-drag-ta.has-hover ? Theme.border : Theme.line;
+                                                background: stash-drag-ta.has-hover ? Theme.hover : Theme.panel;
+
+                                                stash-drag-ta := TouchArea {
+                                                    property <bool> dragged: false;
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    mouse-cursor: f.exists ? grab : default;
+                                                    pointer-event(ev) => {
+                                                        if (f.exists) {
+                                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                                                self.dragged = false;
+                                                            } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                                                if (abs((self.mouse-x - self.pressed-x) / 1px) > 5 || abs((self.mouse-y - self.pressed-y) / 1px) > 5) {
+                                                                    self.dragged = true;
+                                                                    root.stash-start-drag-file(f.path, f.name, f.size-label);
+                                                                }
+                                                            } else if (ev.kind == PointerEventKind.up) {
+                                                                self.dragged = false;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
                                                 HorizontalLayout {
                                                     padding-left: 12px;
                                                     padding-right: 10px;
@@ -2160,7 +2665,7 @@ export component IslandWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: space-between;
                                     Text {
-                                        text: "支持直接从资源管理器拖入文件";
+                                        text: "拖出直发微信/飞书，松手桌面即成文件贴片";
                                         color: Theme.dim;
                                         font-size: 11.5px;
                                         vertical-alignment: center;
@@ -2185,12 +2690,50 @@ export component IslandWindow inherits Window {
 
                                 HorizontalLayout {
                                     alignment: space-between;
-                                    Text {
-                                        text: "随手便签";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
+                                    Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: (note-drag-ta.has-hover && root.note-content != "") ? Theme.hover : transparent;
+
+                                        note-drag-ta := TouchArea {
+                                            property <bool> dragged: false;
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: root.note-content != "" ? grab : default;
+                                            pointer-event(ev) => {
+                                                if (root.note-content != "") {
+                                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                                        self.dragged = false;
+                                                    } else if (ev.kind == PointerEventKind.move && self.pressed && !self.dragged) {
+                                                        if (abs((self.mouse-x - self.pressed-x) / 1px) > 5 || abs((self.mouse-y - self.pressed-y) / 1px) > 5) {
+                                                            self.dragged = true;
+                                                            root.note-start-drag-pin(root.note-content);
+                                                        }
+                                                    } else if (ev.kind == PointerEventKind.up) {
+                                                        self.dragged = false;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 4px;
+                                            padding-right: 6px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: "随手便签";
+                                                color: Theme.text;
+                                                font-size: 14px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                            if root.note-content != "" : Text {
+                                                text: "按住拖出可贴桌面";
+                                                color: Theme.dim;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
                                     }
                                     HorizontalLayout {
                                         spacing: 8px;
@@ -2219,7 +2762,7 @@ export component IslandWindow inherits Window {
                     }
 
                     // ==================== TAB 2: 工具箱 ====================
-                    if root.active-tab == 2 : VerticalLayout {
+                    if !root.msg-inbox-open && root.active-tab == 2 : VerticalLayout {
                         vertical-stretch: 1;
                         spacing: 0px;
 
@@ -2810,7 +3353,7 @@ export component IslandWindow inherits Window {
                                                     clicked => { root.active-tool = 0; }
                                                 }
                                                 ActionBtn {
-                                                    label: "从剪贴板载入";
+                                                    label: "从粘贴板载入";
                                                     clicked => {
                                                         root.active-tool = 0;
                                                         root.json-load-clipboard();
@@ -2865,7 +3408,7 @@ export component IslandWindow inherits Window {
                                         }
                                         GhostBtn {
                                             compact: true;
-                                            label: "剪贴板";
+                                            label: "粘贴板";
                                             y: (parent.height - self.height) / 2;
                                             clicked => { root.json-load-clipboard(); }
                                         }
@@ -3333,7 +3876,7 @@ export component IslandWindow inherits Window {
                                                 spacing: 6px;
                                                 ActionBtn {
                                                     active: true;
-                                                    label: "从剪贴板载入";
+                                                    label: "从粘贴板载入";
                                                     clicked => { root.json-load-clipboard(); }
                                                 }
                                                 GhostBtn {

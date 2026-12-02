@@ -3,17 +3,19 @@ use crate::clipboard_ctrl::{
     copy_and_enqueue_selection, paste_queue_next, refresh_clips, select_clip_detail,
 };
 use crate::island_ctrl::{
-    apply_theme_only, ensure_island_win32_ready, flush_pending_dock_switch, handle_app_msg,
-    island_burst_origin, notify_settings, position_island_window, set_island_expanded,
-    show_chibi_bubble, show_drawer_full, step_dock_transition, sync_pomo_to_island,
-    toggle_island_expand, update_clock_and_timestamp, update_pill_widgets,
+    apply_theme_only, dismiss_drawer, ensure_island_win32_ready, flush_pending_dock_switch,
+    handle_app_msg, island_burst_origin, notify_settings, position_island_window,
+    set_island_expanded, show_chibi_bubble, show_drawer_full, step_dock_transition,
+    sync_pomo_to_island, toggle_island_expand, update_clock_and_timestamp, update_pill_widgets,
 };
+use crate::msg_ctrl::tick_messaging;
 use crate::settings_ctrl::{
     open_or_focus_settings, prewarm_settings_offscreen, sync_health_and_rhythm_stats,
     sync_proxy_status_to_settings, trigger_hydrate_reminder,
 };
 use crate::state::{
     bench_log, extract_hwnd, make_tiny_dummy_image, resolved_is_dark, AppCore, AppMsg,
+    TearOffPayload,
 };
 use crate::sticky_mgr::{
     handle_tearoff_drag_result, prewarm_spare_sticky, restore_persisted_stickies,
@@ -80,10 +82,10 @@ pub(crate) fn run_frame_tick(
     while let Ok(msg) = st.rx.try_recv() {
         incoming.push(msg);
     }
-    let mut pending_tearoffs: Vec<(String, Option<(i32, i32, bool)>)> = Vec::new();
+    let mut pending_tearoffs: Vec<(TearOffPayload, Option<(i32, i32, bool)>)> = Vec::new();
     for msg in incoming {
-        if let AppMsg::TearOffDragResult { clip_id, cursor } = msg {
-            pending_tearoffs.push((clip_id, cursor));
+        if let AppMsg::TearOffDragResult { payload, cursor } = msg {
+            pending_tearoffs.push((payload, cursor));
         } else {
             handle_app_msg(&mut st, &island, msg);
         }
@@ -105,7 +107,7 @@ pub(crate) fn run_frame_tick(
                 st.note = saved;
             }
             island.set_note_saved_hint("已自动保存".into());
-            update_pill_widgets(&st, &island);
+            update_pill_widgets(&mut st, &island);
         }
     }
 
@@ -310,7 +312,7 @@ pub(crate) fn run_frame_tick(
         st.outer_fx.trigger_event_burst(bx, by, burst_hex, 18);
     }
 
-    // 6. Tick notification drawer countdown (pauses while cursor is on collapsed island or expanded banner!)
+    // 6. Tick notification drawer countdown (pauses while cursor is on collapsed island or expanded banner)
     let drawer_paused = st.drawer_hovered
         || (!st.target_expanded && st.last_hittest && !st.is_dragging.load(Ordering::Relaxed));
     if !drawer_paused {
@@ -326,9 +328,7 @@ pub(crate) fn run_frame_tick(
             }
         }
         if let Some(kind) = expired_kind {
-            st.drawer = None;
-            st.drawer_hovered = false;
-            island.set_drawer_visible(false);
+            dismiss_drawer(&mut st, &island);
             if kind == "hydrate" {
                 st.sedentary.reminder_active = false;
                 st.sedentary.snooze_until = Some(now + Duration::from_secs(600));
@@ -336,9 +336,20 @@ pub(crate) fn run_frame_tick(
         }
     }
 
-    // 7. Periodic 1s clock + live timestamp + sedentary drink-water reminder + late-night care
+    // 6b. Tick message Flow-Shield release, due Snooze reminders, and Anti-Peep hover peek
+    tick_messaging(&mut st, &island, now);
+
+    // 7. Periodic 1s clock + live timestamp + sedentary drink-water reminder + late-night care + topmost watchdog
     if now.duration_since(st.last_clock_tick) >= Duration::from_secs(1) {
         st.last_clock_tick = now;
+        if st.island_hwnd != 0
+            && !st.island_hidden
+            && st.dock_transition.is_none()
+            && !st.is_dragging.load(Ordering::Relaxed)
+            && !st.is_sticky_dragging.load(Ordering::Relaxed)
+        {
+            ledge_win32::window::ensure_window_topmost(st.island_hwnd);
+        }
         update_clock_and_timestamp(&mut st, &island);
         // Smart sedentary drink-water check (auto-resets on idle, respects fullscreen & active Pomodoro focus)
         let idle_ms = ledge_win32::input_rhythm::idle_duration_ms();
@@ -902,7 +913,10 @@ pub(crate) fn run_frame_tick(
             }
 
             // Hover-to-Expand + Chibi Head-Pat Gesture on collapsed pill
-            if !st.target_expanded && st.morph <= 0.05 && st.dock_transition.is_none() {
+            if !st.target_expanded
+                && st.morph <= 0.05
+                && st.dock_transition.is_none()
+            {
                 if !in_rect {
                     st.require_hover_exit = false;
                     st.hover_in_since = None;
@@ -1139,8 +1153,8 @@ pub(crate) fn run_frame_tick(
     }
 
     drop(st);
-    for (clip_id, cursor) in pending_tearoffs {
-        handle_tearoff_drag_result(&core_tick, &island_weak, &clip_id, cursor);
+    for (payload, cursor) in pending_tearoffs {
+        handle_tearoff_drag_result(&core_tick, &island_weak, payload, cursor);
     }
     if should_prewarm_settings {
         prewarm_settings_offscreen(&core_tick, &island_weak);

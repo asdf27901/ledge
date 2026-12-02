@@ -309,11 +309,11 @@ mod win {
     /// for huge Postman JSON payloads, ignoring Ledge self-markers).
     pub fn read_text_clipboard(max_chars: usize) -> Result<String> {
         if !open_clipboard_retry() {
-            return Err(anyhow!("无法打开系统剪贴板"));
+            return Err(anyhow!("无法打开系统粘贴板"));
         }
         let result = unsafe {
             if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
-                Err(anyhow!("剪贴板当前没有文本内容"))
+                Err(anyhow!("粘贴板当前没有文本内容"))
             } else {
                 match read_global_bytes(CF_UNICODETEXT.0 as u32, max_chars.saturating_mul(2) + 4) {
                     Some(raw) => {
@@ -324,7 +324,7 @@ mod win {
                             .collect();
                         Ok(String::from_utf16_lossy(&u16s))
                     }
-                    None => Err(anyhow!("剪贴板文本为空或超过上限")),
+                    None => Err(anyhow!("粘贴板文本为空或超过上限")),
                 }
             }
         };
@@ -334,7 +334,7 @@ mod win {
 
     pub fn write_text_clipboard(text: &str) -> Result<()> {
         if !open_clipboard_retry() {
-            return Err(anyhow!("无法打开系统剪贴板"));
+            return Err(anyhow!("无法打开系统粘贴板"));
         }
         let res = unsafe {
             let _ = EmptyClipboard();
@@ -366,7 +366,7 @@ mod win {
         };
 
         if !open_clipboard_retry() {
-            return Err(anyhow!("无法打开系统剪贴板"));
+            return Err(anyhow!("无法打开系统粘贴板"));
         }
         let res = unsafe {
             let _ = EmptyClipboard();

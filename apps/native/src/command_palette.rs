@@ -227,7 +227,7 @@ fn build_calc_entries(expr: &str) -> Vec<PaletteEntry> {
             if let Some(b) = &res.binary {
                 detail_lines.push(format!("二进制：{}", b));
             }
-            detail_lines.push("\n按 Enter 直接粘贴选中项，或点下方「仅复制」仅写入剪贴板。".to_string());
+            detail_lines.push("\n按 Enter 直接粘贴选中项，或点下方「仅复制」仅写入粘贴板。".to_string());
             let detail = detail_lines.join("\n");
 
             let mut entries = vec![PaletteEntry {
@@ -562,7 +562,7 @@ pub(crate) fn execute_palette_entry(
     if copy_only {
         if let Some(txt) = entry.copy_text {
             let _ = ledge_win32::clipboard::write_text_clipboard(&txt);
-            notify_island(st, island, "已复制到剪贴板");
+            notify_island(st, island, "已复制到粘贴板");
         }
         return;
     }
@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(parse_palette_mode("test"), None);
         assert_eq!(parse_palette_mode("token"), None);
         assert_eq!(parse_palette_mode("ts123"), None);
-        assert_eq!(parse_palette_mode("剪贴板"), None);
+        assert_eq!(parse_palette_mode("粘贴板"), None);
     }
 
     #[test]

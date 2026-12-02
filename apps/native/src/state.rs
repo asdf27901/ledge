@@ -9,8 +9,8 @@ use directories::ProjectDirs;
 use ledge_core::proxy::{CaptureStore, HttpCaptureProxy};
 use ledge_core::{
     AppSettings, ClipItem, ClipKind, CustomCharacterPack, DesktopStickyRecord, DockEdge,
-    JsonCaptureMeta, JsonChildrenPage, JsonSearchResult, JsonSession, JsonSummary, NoteItem,
-    QuickCommand, SettingsStore, StashFile, ThemeMode,
+    IncomingMessage, JsonCaptureMeta, JsonChildrenPage, JsonSearchResult, JsonSession, JsonSummary,
+    NoteItem, QuickCommand, SettingsStore, StashFile, ThemeMode, WatchedAppSource,
 };
 use ledge_storage::LedgeDb;
 use ledge_win32::clipboard::ClipboardListenerHandle;
@@ -99,6 +99,13 @@ pub(crate) struct StickyRuntime {
     pub(crate) annot_last_render: Instant,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum TearOffPayload {
+    Clip(String),
+    Message(String),
+    Note(String),
+}
+
 pub(crate) enum AppMsg {
     ClipCaptured(ClipItem),
     JsonCaptured(JsonCaptureMeta),
@@ -112,7 +119,7 @@ pub(crate) enum AppMsg {
         h: i32,
     },
     TearOffDragResult {
-        clip_id: String,
+        payload: TearOffPayload,
         cursor: Option<(i32, i32, bool)>,
     },
     StickyActionToast {
@@ -143,6 +150,7 @@ pub(crate) enum AppMsg {
         app: Option<ForegroundAppState>,
         fs_busy: bool,
     },
+    MessageReceived(IncomingMessage),
 }
 
 pub(crate) struct TypingRhythmState {
@@ -150,6 +158,7 @@ pub(crate) struct TypingRhythmState {
     pub(crate) combo_count: u32,
     pub(crate) next_milestone: u32,
     pub(crate) last_pulse_at: Option<Instant>,
+    pub(crate) decay_frozen_until: Option<Instant>,
     pub(crate) smooth_intensity: f32,
     pub(crate) today_keystrokes: u64,
     pub(crate) today_ymd: (i32, u32, u32),
@@ -162,9 +171,17 @@ impl TypingRhythmState {
             combo_count: 0,
             next_milestone: 30,
             last_pulse_at: None,
+            decay_frozen_until: None,
             smooth_intensity: 0.0,
             today_keystrokes: 0,
             today_ymd: now_ymd,
+        }
+    }
+
+    pub(crate) fn freeze_decay(&mut self, now: Instant, dur: Duration) {
+        if self.combo_count > 0 {
+            self.decay_frozen_until = Some(now + dur);
+            self.last_pulse_at = Some(now);
         }
     }
 
@@ -209,11 +226,20 @@ impl TypingRhythmState {
                 break;
             }
         }
-        if let Some(prev) = self.last_pulse_at {
-            if now.duration_since(prev) > Duration::from_millis(2400) {
-                self.combo_count = 0;
-                self.next_milestone = 30;
+        let decay_frozen = self
+            .decay_frozen_until
+            .map(|u| now < u)
+            .unwrap_or(false);
+        if !decay_frozen {
+            self.decay_frozen_until = None;
+            if let Some(prev) = self.last_pulse_at {
+                if now.duration_since(prev) > Duration::from_millis(2400) {
+                    self.combo_count = 0;
+                    self.next_milestone = 30;
+                }
             }
+        } else {
+            self.last_pulse_at = Some(now);
         }
         let kps = self.recent_pulses.len() as f32 / 3.0;
         let target = ((kps - 1.5) / 5.5).clamp(0.0, 1.0);
@@ -397,6 +423,16 @@ pub(crate) struct AppCore {
     pub(crate) pending_dock_switch: Option<(DockEdge, bool, String, Instant)>,
     pub(crate) dock_transition: Option<DockTransitionState>,
 
+    // Messaging notifications, Flow-Shield park queue, spam burst folding & anti-peep state
+    pub(crate) recent_messages: Vec<IncomingMessage>,
+    pub(crate) unread_by_app: HashMap<String, usize>,
+    pub(crate) active_msg_notice: Option<IncomingMessage>,
+    pub(crate) parked_messages: VecDeque<IncomingMessage>,
+    pub(crate) msg_burst_tracker: HashMap<String, (u32, Instant)>,
+    pub(crate) msg_hover_since: Option<Instant>,
+    pub(crate) msg_privacy_peeking: bool,
+    pub(crate) msg_demo_seq: usize,
+
     // FIFO Paste Queue, Pomodoro, Typing Rhythm, Sedentary Care, Chibi Reactions & Head-Pat
     pub(crate) paste_queue: VecDeque<QueueEntry>,
     pub(crate) suppress_clip_drawer_until: Option<Instant>,
@@ -469,6 +505,9 @@ pub(crate) struct BgFlags {
     pub(crate) capture_paused: bool,
     pub(crate) max_history: usize,
     pub(crate) ignored_apps: Vec<String>,
+    pub(crate) msg_enabled: bool,
+    pub(crate) msg_other: bool,
+    pub(crate) msg_sources: Vec<WatchedAppSource>,
 }
 
 pub(crate) fn resolve_data_dir() -> PathBuf {
@@ -492,8 +531,12 @@ pub(crate) fn format_compact_size(bytes: usize) -> String {
 }
 
 pub(crate) fn format_net_speed(bps: u64) -> String {
-    if bps < 1024 {
+    if bps == 0 {
         "0K".into()
+    } else if bps < 1024 {
+        format!("{}B", bps)
+    } else if bps < 10 * 1024 {
+        format!("{:.1}K", bps as f64 / 1024.0)
     } else if bps < 1024 * 1024 {
         format!("{}K", (bps as f64 / 1024.0).round() as u64)
     } else {
@@ -579,6 +622,9 @@ pub(crate) fn make_bg_flags(s: &AppSettings) -> BgFlags {
         capture_paused: s.capture_paused,
         max_history: s.max_history,
         ignored_apps: s.ignored_apps.clone(),
+        msg_enabled: s.messaging.enabled,
+        msg_other: s.messaging.watch_other_apps,
+        msg_sources: s.messaging.resolved_sources(),
     }
 }
 
@@ -651,6 +697,31 @@ mod tests {
         assert!(!s.tick_1s(t0 + Duration::from_secs(1100), 185_000, true, 15, 3, false));
         assert_eq!(s.active_work_secs, 0.0);
         assert!(!s.reminder_active);
+    }
+
+    #[test]
+    fn typing_rhythm_freeze_decay_preserves_combo_during_message_animation() {
+        let mut st = TypingRhythmState::new((2026, 12, 1));
+        let t0 = Instant::now();
+        for i in 0..20u64 {
+            st.update(1, t0 + Duration::from_millis(i * 120), 0.12, true, (2026, 12, 1));
+        }
+        assert_eq!(st.combo_count, 20);
+
+        // Freeze decay for 3.2s when a message arrives
+        let t_msg = t0 + Duration::from_millis(20 * 120);
+        st.freeze_decay(t_msg, Duration::from_millis(3200));
+
+        // 2.6s idle during freeze -> combo is still preserved at 20 and decay bar stays full!
+        let t_mid = t_msg + Duration::from_millis(2600);
+        st.update(0, t_mid, 0.1, true, (2026, 12, 1));
+        assert_eq!(st.combo_count, 20);
+        assert!(st.decay_progress(t_mid) > 0.9);
+
+        // Well after freeze ends + 3.8s idle -> combo clears normally
+        let t_after = t_msg + Duration::from_millis(3200 + 3800);
+        st.update(0, t_after, 0.1, true, (2026, 12, 1));
+        assert_eq!(st.combo_count, 0);
     }
 
 }
